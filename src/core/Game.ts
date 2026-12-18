@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { FEEL, FX, RENDER, STUNTS, TRACK } from '../config/gameConfig';
 import { THEMES, type Theme } from '../config/themes';
 import { GapFill } from '../environment/GapFill';
+import { loadPropModels } from '../environment/PropModels';
 import { LEVELS, levelById, type LevelDef, type LevelId } from '../gameplay/Levels';
 import { Progress, targetsFor } from '../gameplay/Progress';
 import { AudioManager } from '../audio/AudioManager';
@@ -206,7 +207,8 @@ export class Game {
     this.scene.scene.add(this.terrain.mesh);
     await nextFrame();
     this.track = new TrackMeshes(this.layout, this.theme, aniso);
-    this.props = new Props(this.layout, field, this.theme, TouchControls.isTouchDevice() ? RENDER.mobilePropScale : 1);
+    const models = await loadPropModels(this.theme).catch(() => undefined);
+    this.props = new Props(this.layout, field, this.theme, TouchControls.isTouchDevice() ? RENDER.mobilePropScale : 1, models);
     this.gapFill = new GapFill(this.layout, field, this.theme);
     this.scene.scene.add(this.track.group, this.props.group, this.gapFill.group);
     this.camera.groundAt = (x, z) => field.height(x, z);

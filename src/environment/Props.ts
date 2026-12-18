@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { TRACK } from '../config/gameConfig';
-import type { Theme } from '../config/themes';
+import type { PropSpec, Theme } from '../config/themes';
+import type { PropModels } from './PropModels';
 import { createNoise2D } from '../utils/noise';
 import { createRng } from '../utils/random';
 import type { TerrainField } from './Terrain';
@@ -17,7 +18,7 @@ export class Props {
   private readonly flags: THREE.Mesh[] = [];
   private time = 0;
 
-  constructor(layout: TrackLayout, field: TerrainField, theme: Theme, scale = 1) {
+  constructor(layout: TrackLayout, field: TerrainField, theme: Theme, scale = 1, models?: PropModels) {
     this.group.name = 'props';
     const rng = createRng(1234);
     const hw = TRACK.width / 2;
@@ -26,7 +27,18 @@ export class Props {
     const xMax = layout.endX + 120;
     const snowy = theme.id === 'snow';
 
-    for (const spec of theme.props) {
+    if (models) this.disposables.push(models);
+    for (const s of theme.props) {
+      let spec: PropSpec = s;
+      if (s.kind === 'model') {
+        const files = (s.models ?? []).filter((u) => models?.parts.has(u));
+        if (files.length) {
+          this.placeModels(s, files, models!, Math.max(1, Math.round(s.count * scale)), layout, field, rng, xMin, xMax);
+          continue;
+        }
+        if (!s.fallback) continue;
+        spec = { ...s, kind: s.fallback, count: s.count * (s.models?.length ?? 1) };
+      }
       const count = Math.max(1, Math.round(spec.count * scale));
       const side = () => spec.side ?? rng.sign();
       switch (spec.kind) {
@@ -269,6 +281,35 @@ export class Props {
     banner.castShadow = true;
     g.add(banner);
     this.group.add(g);
+  }
+
+  /** GLB props: one InstancedMesh per file part, placed like the procedural scenery. */
+  private placeModels(spec: PropSpec, files: string[], models: PropModels, count: number, layout: TrackLayout, field: TerrainField, rng: ReturnType<typeof createRng>, xMin: number, xMax: number) {
+    const hw = TRACK.width / 2;
+    const [s0, s1] = spec.size ?? [0.8, 1.2];
+    const dummy = new THREE.Object3D();
+    for (const url of files) {
+      const parts = models.parts.get(url)!;
+      const meshes = parts.map((p) => this.inst(p.geometry, p.material, count, !!spec.shadow));
+      let n = 0;
+      for (let tries = 0; n < count && tries < count * 15; tries++) {
+        const x = rng.range(xMin, xMax);
+        const z = (spec.side ?? rng.sign()) * rng.range(hw + spec.zMin, spec.zMax);
+        if (Math.abs(z) < 30 && gapInfo(layout, x).inGap) continue;
+        const sc = rng.range(s0, s1);
+        dummy.position.set(x, field.height(x, z) - 0.1 * sc, z);
+        dummy.rotation.set(0, rng.range(0, Math.PI * 2), 0);
+        dummy.scale.setScalar(sc);
+        dummy.updateMatrix();
+        for (const m of meshes) m.setMatrixAt(n, dummy.matrix);
+        n++;
+      }
+      for (const m of meshes) {
+        m.count = n;
+        m.instanceMatrix.needsUpdate = true;
+        m.computeBoundingSphere();
+      }
+    }
   }
 
   /** Instanced mesh added to the group. */

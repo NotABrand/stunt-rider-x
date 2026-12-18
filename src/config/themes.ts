@@ -12,7 +12,7 @@ export type TerrainShape = 'canyon' | 'hills' | 'mountains' | 'volcanic' | 'clif
 /** What fills the space under the gaps. */
 export type GapFill = 'none' | 'water' | 'lava';
 
-export type PropKind = 'rock' | 'cactus' | 'shrub' | 'pine' | 'log' | 'mound' | 'basalt' | 'ember' | 'tuft' | 'seastack';
+export type PropKind = 'rock' | 'cactus' | 'shrub' | 'pine' | 'log' | 'mound' | 'basalt' | 'ember' | 'tuft' | 'seastack' | 'model';
 
 export interface PropSpec {
   kind: PropKind;
@@ -26,7 +26,16 @@ export interface PropSpec {
   side?: -1 | 1;
   /** Size multiplier range. */
   size?: [number, number];
+  /** kind 'model': GLB files under public/ (count is per file). Licences: public/models/CREDITS.md. */
+  models?: string[];
+  /** kind 'model': procedural kind used when the files can't load (count × files). */
+  fallback?: Exclude<PropKind, 'model'>;
+  /** kind 'model': cast shadows (trees yes, small stuff no). */
+  shadow?: boolean;
 }
+
+const MEGAKIT = 'models/megakit/';
+const kit = (...names: string[]) => names.map((n) => `${MEGAKIT}${n}.glb`);
 
 export interface Theme {
   id: ThemeId;
@@ -145,9 +154,14 @@ const forest: Theme = {
   road: { base: [104, 76, 52], edge: [26, 22, 12], pebble: [10, 6, 0] },
   ramp: { style: 'wood', side: 0x6e5038 },
   props: [
-    { kind: 'rock', count: 50, color: 0x7c766c, zMin: 0, zMax: 60 },
-    { kind: 'pine', count: 170, color: 0x2f5a2c, zMin: 7, zMax: 90 },
-    { kind: 'shrub', count: 280, color: 0x4f7a32, zMin: 1.5, zMax: 40 },
+    // Quaternius Stylized Nature MegaKit (CC0) near the track; cheap procedural pines further out.
+    // GLB pines are ~3k triangles each, so they're kept to the band the camera sees up close.
+    { kind: 'model', models: kit('Rock_Medium_1', 'Rock_Medium_2', 'Rock_Medium_3'), fallback: 'rock', count: 10, color: 0x7c766c, zMin: 2, zMax: 14, size: [0.25, 0.6] },
+    { kind: 'model', models: kit('Rock_Medium_1', 'Rock_Medium_2', 'Rock_Medium_3'), fallback: 'rock', count: 18, color: 0x7c766c, zMin: 14, zMax: 60, size: [0.9, 2.2] },
+    { kind: 'model', models: kit('Pine_1', 'Pine_2', 'Pine_3', 'Pine_4', 'Pine_5'), fallback: 'pine', count: 8, color: 0x2f5a2c, zMin: 7, zMax: 34, size: [0.8, 1.25], shadow: true },
+    { kind: 'pine', count: 120, color: 0x2f5a2c, zMin: 34, zMax: 90 },
+    { kind: 'model', models: kit('Fern_1'), fallback: 'shrub', count: 70, color: 0x4f7a32, zMin: 1.5, zMax: 26, size: [0.7, 1.3] },
+    { kind: 'shrub', count: 160, color: 0x4f7a32, zMin: 1.5, zMax: 40 },
     { kind: 'log', count: 36, color: 0x6a4a30, zMin: 5, zMax: 22 },
   ],
   dust: [0.42, 0.33, 0.23],
