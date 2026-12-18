@@ -109,6 +109,7 @@ export class Screens {
         ${controls}
         <p class="muted tip"><b>Every trick is fuel.</b> Flips, wheelies and clean landings fill <b class="flow-word">FLOW</b> — burn it on <b class="nitro-word">NITRO</b>.<br>Land matching the slope for a PERFECT. A crash wipes your Flow.</p>
         <button class="btn primary" data-act="start">PLAY <span class="key-hint">${isTouch ? '' : 'Enter'}</span></button>
+        <p class="credits">Bike: <a href="https://sketchfab.com/3d-models/low-poly-motorcycle-2-9e79295e99654e2a9fa930b5139a7d84" target="_blank" rel="noopener">“Low-Poly Motorcycle #2”</a> by <a href="https://sketchfab.com/Sidramax" target="_blank" rel="noopener">Sidra</a>, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a> (modified) · Trees &amp; rocks: Quaternius, CC0</p>
       </div>`,
     );
     this.add(

@@ -106,7 +106,19 @@ Scope chosen by the user: 5 levels, star gates, 3 stars per level, new landscape
 Not verified / limitations:
 - Targets are tuned on automatic riders; real players may find them easier/harder — tune in `PROGRESSION`.
 - Phones get 60 % of scenery props (`RENDER.mobilePropScale`); real-phone FPS still unverified.
-- No art assets yet; landscapes are procedural. No per-surface grip.
+- No per-surface grip.
+
+### Art: GLB scenery and bike (2026-12-19, branch `phase-3`)
+- **Pine Valley scenery**: Quaternius Stylized Nature MegaKit (CC0) pines, rocks, ferns as instanced GLB props,
+  procedural fallback (`environment/PropModels.ts`, prop kind `'model'`). 1.4 MB of WebP-textured GLBs.
+- **Bike**: "Low-Poly Motorcycle #2" by Sidra (Sketchfab, **CC BY 4.0**, a streetfighter-style naked bike the user
+  picked; generic "Motor Bike" tank text, no brand logo). `motorcycle/ModelBike.ts` fits it to the physics at
+  load: scaled/rotated so its wheel centres sit on the physics axles; swingarm pivots to the rear axle, fork
+  lowers + front wheel slide along the fork, wheels spin. Body recoloured red (`BIKE_MODEL.bodyColor`), kickstand
+  hidden. Rider re-seated for it (`BIKE_MODEL.rider`: lower hips, wider bars). 844 KB GLB (dedup + quantize).
+  Credit on the title screen + `public/models/CREDITS.md`. Physics untouched (test:sim unchanged).
+- Draw calls dropped ~245 → 114 (Canyon Run): the procedural bike was ~130 small meshes. Triangles +21k.
+- Procedural bike stays as the fallback (missing file, `build:single`); checked by pointing the URL at a missing file.
 
 ## Next steps
 User play-test of Phase 3 (all five levels, desktop + phone), tune targets from feedback, then Phase 4.

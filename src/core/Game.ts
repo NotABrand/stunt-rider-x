@@ -17,6 +17,7 @@ import { surfaceAt, type TrackLayout } from '../environment/TrackLayout';
 import { LevelManager } from '../gameplay/LevelManager';
 import { InputManager } from '../input/InputManager';
 import { Motorcycle } from '../motorcycle/Motorcycle';
+import { loadModelBike, type BikeView } from '../motorcycle/ModelBike';
 import { MotorcycleController } from '../motorcycle/MotorcycleController';
 import { MotorcyclePhysics, type BikeEvents, type BikePose } from '../motorcycle/MotorcyclePhysics';
 import { Rider } from '../motorcycle/Rider';
@@ -46,7 +47,7 @@ export class Game {
   private layout!: TrackLayout;
   private level!: LevelManager;
   private bike!: MotorcyclePhysics;
-  private bikeView!: Motorcycle;
+  private bikeView!: BikeView;
   private rider!: Rider;
   private ragdoll!: RiderRagdoll;
   private camera!: FollowCamera;
@@ -124,9 +125,10 @@ export class Game {
     this.flow = new FlowMeter();
 
     // Bike + rider
-    this.bikeView = new Motorcycle();
+    this.bikeView = (await loadModelBike()) ?? new Motorcycle();
     this.rider = new Rider();
     this.bikeView.riderMount.add(this.rider.root);
+    if (this.bikeView.riderFit) this.rider.fit = this.bikeView.riderFit;
     this.scene.scene.add(this.bikeView.root);
 
     this.camera = new FollowCamera(this.container.clientWidth / this.container.clientHeight);

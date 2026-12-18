@@ -39,7 +39,8 @@ Definition of done for any change: `typecheck` clean, `test:sim` all PASS, `buil
 | `physics/TrackColliders.ts` | One convex prism collider per track-profile segment |
 | `motorcycle/MotorcyclePhysics.ts` | **The bike sim** (see below). No Three.js imports |
 | `motorcycle/MotorcycleController.ts` | Input → smoothed `BikeControls {throttle, brake, pitch, jump}` |
-| `motorcycle/Motorcycle.ts` | Procedural dirt-bike mesh; wheels/fork/swingarm/shock follow physics |
+| `motorcycle/Motorcycle.ts` | Procedural dirt-bike mesh (fallback bike); wheels/fork/swingarm/shock follow physics |
+| `motorcycle/ModelBike.ts` | GLB naked bike (`BIKE_MODEL` in gameConfig), fitted at load so its axles sit on the physics axles; swingarm, fork lowers, wheels animate. `BikeView` interface + `riderFit` (rider hip/grips/pegs). Falls back to `Motorcycle` if it can't load |
 | `motorcycle/Rider.ts` | Procedural rider, 2-bone IK (hands on grips, feet on pegs), lean pose, ragdoll pose |
 | `motorcycle/RiderRagdoll.ts` | Thrown rider = one capsule rigid body (z-locked) |
 | `environment/TrackLayout.ts` | Pure-data level + fluent `TrackBuilder` (`flat/slope/rollers/kicker/deck/landing/gap/checkpoint`); `surfaceAt`, `groundBaseAt` |
@@ -76,7 +77,7 @@ Keyboard: W/↑ gas, S/↓ brake, A/← lean back (nose up), D/→ lean forward,
 Touch (user-requested layout — keep it): big bottom thumb zones; **left zone = lean back | lean forward**, **right zone = brake | gas** (finger x-position picks the action, slide to switch, multi-touch); **JUMP button on the LEFT** above the lean pads (user asked for this); swipe up fast on the right zone also jumps; **AUTO GAS** toggle top-centre (localStorage `srx.autoGas`); **NITRO button on the RIGHT** above the gas zone (mirrors JUMP; its ring shows Flow). Flow meter sits under AUTO GAS on touch. Touch UI shows only on coarse-pointer devices or after a real touch.
 
 ## Conventions
-- Assets are procedural, plus GLB scenery in `public/models/` (Pine Valley: Quaternius MegaKit, CC0). A theme prop of kind `'model'` lists GLB files + a procedural `fallback` (used when files can't load, e.g. `build:single`); loaded per level by `environment/PropModels.ts`. Every model file must be listed with source + licence in `public/models/CREDITS.md`. Convert with `npx @gltf-transform/cli` (512 px WebP textures). Watch triangles: GLB trees are ~3k tris each.
+- Assets are procedural, plus GLB scenery in `public/models/` (Pine Valley: Quaternius MegaKit, CC0) and the GLB bike `public/models/bike/naked-bike.glb` (Sidra, **CC BY 4.0: keep the title-screen credit** `.credits` in `ui/Screens.ts`). A theme prop of kind `'model'` lists GLB files + a procedural `fallback` (used when files can't load, e.g. `build:single`); loaded per level by `environment/PropModels.ts`. Every model file must be listed with source + licence in `public/models/CREDITS.md`. Convert with `npx @gltf-transform/cli` (512 px WebP textures). Watch triangles: GLB trees are ~3k tris each.
 - Dispose geometries/materials/textures you create (`disposeHierarchy` in `motorcycle/parts.ts`).
 - Instanced meshes for repeated props; few shadow casters.
 - Headless browser testing: Playwright + `/usr/bin/google-chrome` with swiftshader works but renders at ~1 fps — stop the loop (`__srx.stopLoop()`) and drive with `__srx.debugStep(frames, ms, held)` (`held` also takes `nitro`). `debugInfo()` includes flow/multiplier/score/tricks/fx.

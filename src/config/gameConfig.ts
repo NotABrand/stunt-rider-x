@@ -232,6 +232,32 @@ export const AUDIO = {
  * time ≈ plain-pilot time × 1.2 (no flips needed), score ≈ flip-pilot score × 0.8 (flips needed).
  * Gates need at most 2 stars per earlier level, so flips are never required to progress.
  */
+/**
+ * GLB bike (visual only; physics unchanged). Fitted at load so its axles sit on the physics axles.
+ * url '' = always use the procedural dirt bike. Credits: public/models/CREDITS.md.
+ */
+export const BIKE_MODEL = {
+  url: 'models/bike/naked-bike.glb',
+  /** The file holds two bikes: 'Group001' (recolourable panels) or 'Body_003' (lime). */
+  variant: 'Group001',
+  bodyMaterial: 'Mat_Body',
+  bodyColor: 0xc8102e,
+  /** Suspension lengths (m) the model's own pose matches: roughly standing sag. */
+  refLength: { rear: 0.52, front: 0.88 },
+  /** Fork triangles lower than this above the axle (m) slide with the wheel. */
+  forkCut: 0.42,
+  /** Swingarm pivot = centre of the arm's vertices within this distance of its front end (m). */
+  pivotBand: 0.06,
+  /** Extra size multiplier on top of the axle fit. */
+  scale: 1,
+  /** Rider on this bike (bike-local m): hip rest point, grips and pegs (z = half width). */
+  rider: {
+    hip: { x: -0.2, y: 0.3 },
+    grip: { x: 0.22, y: 0.45, z: 0.36 },
+    peg: { x: -0.2, y: -0.12, z: 0.2 },
+  },
+};
+
 export const PROGRESSION = {
   levels: {
     canyon: { targetTime: 28.5, targetScore: 10000, starsToUnlock: 0 },
