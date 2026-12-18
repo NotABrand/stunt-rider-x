@@ -236,6 +236,7 @@ export interface TerrainMesh {
 
 export function createTerrainMesh(field: TerrainField, layout: TrackLayout, theme: Theme, anisotropy: number): TerrainMesh {
   const tc = theme.terrain.tint;
+  const rs = theme.terrain.rockSlope ?? [0.55, 1.2];
   const xs = axisSamples(field.x0, field.x1, layout.pieces[0].points[0].x - 60, layout.endX + 60, 1.25, 1.12);
   const zHalf: number[] = [0];
   for (let z = 0.75, s = 0.75; z < 900; z += s) {
@@ -265,7 +266,7 @@ export function createTerrainMesh(field: TerrainField, layout: TrackLayout, them
       const sx = (h[j * nx + i1] - h[j * nx + i0]) / Math.max(0.01, xs[i1] - xs[i0]);
       const sz = (h[j1 * nx + i] - h[j0 * nx + i]) / Math.max(0.01, zs[j1] - zs[j0]);
       const slope = Math.hypot(sx, sz);
-      rock[k] = smoothstep(0.55, 1.2, slope);
+      rock[k] = smoothstep(rs[0], rs[1], slope);
       const t = 0.9 + tint.fbm(xs[i] * 0.01, zs[j] * 0.01, 3) * 0.12;
       col[k * 3] = t * tc[0];
       col[k * 3 + 1] = t * tc[1];

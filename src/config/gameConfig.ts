@@ -225,3 +225,20 @@ export const AUDIO = {
   /** Number of "gears" the engine pitch cycles through over the speed range. */
   gears: 4,
 };
+
+/**
+ * Phase 3 campaign tuning: 3 stars per level (finish · beat targetTime · reach targetScore) and the
+ * total stars needed to unlock each level. Targets come from the sim pilots (tests/levelReport.ts):
+ * time ≈ plain-pilot time × 1.2 (no flips needed), score ≈ flip-pilot score × 0.8 (flips needed).
+ * Gates need at most 2 stars per earlier level, so flips are never required to progress.
+ */
+export const PROGRESSION = {
+  levels: {
+    canyon: { targetTime: 28.5, targetScore: 10000, starsToUnlock: 0 },
+    forest: { targetTime: 30, targetScore: 13500, starsToUnlock: 2 },
+    snow: { targetTime: 28, targetScore: 9500, starsToUnlock: 4 },
+    volcano: { targetTime: 29.5, targetScore: 9000, starsToUnlock: 6 },
+    coast: { targetTime: 29, targetScore: 8000, starsToUnlock: 8 },
+  },
+  storageKey: 'srx.progress.v1',
+};

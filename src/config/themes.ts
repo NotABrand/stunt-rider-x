@@ -70,6 +70,8 @@ export interface Theme {
     rockBand: RGB;
     /** Per-vertex tint multiplier (subtle colour variation). */
     tint: RGB;
+    /** Slope range over which the ground texture turns to rock (higher = snow/grass on steeper ground). */
+    rockSlope?: [number, number];
   };
   road: { base: RGB; edge: RGB; pebble: RGB };
   ramp: { style: 'wood' | 'metal'; side: number };
@@ -175,6 +177,7 @@ const snow: Theme = {
     rock: [92, 98, 108],
     rockBand: [8, 8, 10],
     tint: [0.97, 0.99, 1.02],
+    rockSlope: [2.2, 4.5],
   },
   road: { base: [190, 198, 210], edge: [30, 28, 24], pebble: [-30, -20, -6] },
   ramp: { style: 'wood', side: 0x5e4a3a },
@@ -192,7 +195,7 @@ const volcano: Theme = {
   id: 'volcano',
   label: 'Volcanic quarry',
   cardColor: '#e0522a',
-  sky: { elevation: 7, dirX: 0.6, dirZ: 0.6, turbidity: 10, rayleigh: 3, mieCoefficient: 0.02, mieDirectionalG: 0.9, cloudCoverage: 0.55, cloudDensity: 0.55 },
+  sky: { elevation: 2.5, dirX: 0.6, dirZ: 0.6, turbidity: 16, rayleigh: 4, mieCoefficient: 0.035, mieDirectionalG: 0.93, cloudCoverage: 0.7, cloudDensity: 0.7 },
   exposure: 0.95,
   fog: { color: 0x5c3d33, density: 0.0034 },
   hemi: { sky: 0x8a6e80, ground: 0x40180c, intensity: 0.5 },
