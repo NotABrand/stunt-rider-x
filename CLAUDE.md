@@ -1,0 +1,81 @@
+# STUNT RIDER X — project context for Claude Code
+
+Browser 3D motorcycle stunt game. TypeScript + Three.js (0.187) + Rapier (`@dimforge/rapier3d-compat` 0.21) + Vite 8.
+Built **phase by phase** following `docs/MASTER_PROMPT.md` (the original brief — read it before starting a new phase).
+History, decisions and the agreed USP: `PROGRESS.md` (repo root). Note: `docs/MASTER_PROMPT.md` is not currently in the project folder.
+
+## Current status
+- **Phase 1 (core prototype): done and tested.** One level, *Canyon Run* (desert canyon).
+- Mobile touch controls were reworked after user feedback (see PROGRESS.md).
+- **Phase 2 (stunts & game feel, "Every trick is fuel"): built and tested** — trick detection, landing grades, Flow meter + multiplier + nitro, score, particles, camera stunt moves, slow-mo, Web Audio sound. Awaiting the user's own play-test (esp. on a real phone, and the sound).
+- **Next: Phase 3** (per the brief) once Phase 2 is signed off. Phase 4 = "beat my ghost" links (physics + Flow are deterministic: test 13).
+
+## Commands
+```bash
+npm run dev           # dev server
+npm run typecheck     # tsc --noEmit (TypeScript 7)
+npm run test:sim      # headless physics test suite (Node, tsx) — must stay all-PASS
+npm run build         # typecheck + build to dist/
+npm run build:single  # single self-contained HTML in dist-single/ (shareable build)
+```
+Definition of done for any change: `typecheck` clean, `test:sim` all PASS, `build` succeeds, and the game actually played/checked in a browser (desktop keyboard AND mobile touch emulation, e.g. 844×390 landscape with touch).
+
+## Hard rules (from the brief)
+- Gameplay first, visuals second, performance always.
+- Work one phase at a time; don't start the next until the current one works. Explain the plan first, then implement, test, summarise, list limitations.
+- No fake buttons/placeholder interactions. No unverified external asset URLs. Keep dependencies minimal.
+- Don't replace working code unnecessarily. Physics stays independent of rendering.
+- All tuning numbers go in `src/config/gameConfig.ts`, not inline.
+
+## Architecture (src/)
+| Path | Role |
+|---|---|
+| `config/gameConfig.ts` | ALL tuning: PHYSICS, BIKE, CAMERA, RENDER (incl. mobile settings), TRACK, STUNTS, FLOW, NITRO, FEEL, FX, AUDIO |
+| `core/Game.ts` | Orchestrator + state machine (`title/playing/paused/crashed/finished`); moves data between systems. Exposes `window.__srx` for tests (`debugStep`, `debugInfo`, `stopLoop`, `resetBikeAt`) |
+| `core/GameLoop.ts` | Fixed 120 Hz physics step + render interpolation (max 8 steps/frame); `timeScale` for slow-mo (still fixed steps → deterministic) |
+| `core/SceneManager.ts` | Renderer, Sky + PMREM env map, sun with bike-following shadow camera, fog |
+| `physics/PhysicsWorld.ts` | Rapier world, collision groups (`GROUPS`), `pointTouchesGround` |
+| `physics/TrackColliders.ts` | One convex prism collider per track-profile segment |
+| `motorcycle/MotorcyclePhysics.ts` | **The bike sim** (see below). No Three.js imports |
+| `motorcycle/MotorcycleController.ts` | Input → smoothed `BikeControls {throttle, brake, pitch, jump}` |
+| `motorcycle/Motorcycle.ts` | Procedural dirt-bike mesh; wheels/fork/swingarm/shock follow physics |
+| `motorcycle/Rider.ts` | Procedural rider, 2-bone IK (hands on grips, feet on pegs), lean pose, ragdoll pose |
+| `motorcycle/RiderRagdoll.ts` | Thrown rider = one capsule rigid body (z-locked) |
+| `environment/TrackLayout.ts` | Pure-data level + fluent `TrackBuilder` (`flat/slope/rollers/kicker/deck/landing/gap/checkpoint`); `surfaceAt`, `groundBaseAt` |
+| `environment/Terrain.ts` | Visual-only height field (corridor, dunes, ravines under gaps, terraced canyon walls, mountains) + sand/rock shader blend |
+| `environment/Track.ts`, `Props.ts`, `textures.ts` | Road/ramp/cliff meshes; instanced rocks/cacti/shrubs/tyres, gates, flags; procedural canvas textures + normal maps |
+| `camera/FollowCamera.ts` | 3/4 rear chase cam: speed pull-back & FOV, air lift, shake (trauma), terrain clamp, `frameLift` (raises bike in frame on touch), portrait pull-back; stunt moves: widens while flipping, nitro FOV push, `kick()` on perfect landing |
+| `gameplay/LevelManager.ts` | Timer, checkpoints, finish, crash count, best time (localStorage `srx.best.<level>`, the main record) + best score (`srx.bestScore.<level>`) |
+| `input/InputManager.ts` | Rebindable keyboard (`DEFAULT_BINDINGS`), virtual presses with per-action counts (`pressVirtual/releaseVirtual`), `autoAccelerate` |
+| `ui/GameHUD.ts`, `ui/Screens.ts`, `ui/TouchControls.ts` | HUD, overlays (loading/title/pause/crash/finish/error), touch UI |
+| `gameplay/StuntTracker.ts` | Pure trick detection, stepped per physics step: air rotation → flips, air/big air, wheelie/stoppie; landing grade (perfect/good/sketchy) from `landed.angleError`; air tricks held pending until `landingSettleTime`, lost on crash |
+| `gameplay/FlowMeter.ts` | Pure Flow/score: tricks fill Flow, clean landings in a row raise the ×multiplier (max ×4), sketchy drains + resets, crash wipes; `step(dt, nitroHeld)` → boost 0..1 |
+| `effects/Particles.ts` | Pooled CPU particles (`THREE.Points`, one draw call per pool): dust + glow (nitro flame, sparks). Visual only |
+| `audio/AudioManager.ts` | Synthesised Web Audio (no files): engine (gear pitch), wind, nitro hiss, landing thud, crash, trick chimes. Unlocks on first gesture; mute in localStorage `srx.muted` |
+| `tests/physicsSim.ts` | 24 headless checks: Phase 1 physics (rest/sag, accel, braking, wheelie, hop, backflip, autopilot run, crash, fall) + Phase 2 (landed backflip graded, Flow fill, wheelie, Flow rules, nitro speed, crash loses trick, determinism) |
+
+## Physics model (don't break these invariants)
+- Track is a 2D profile along +X extruded in Z (2.5D, Trials-style). **No left/right steering by design.**
+- Bike = one dynamic body; translations X/Y only, rotation about Z only. Mass/inertia via `setAdditionalMassProperties`; colliders are density 0.
+- Wheels = **shape-cast suspension** (ball of tyre radius swept along suspension axis; rear axis vertical, front = raked fork).
+- Suspension load is applied **along the ground normal at the contact point** (applying it along the raked fork axis pushed the bike backwards — fixed bug).
+- A wheel only pushes if its axis points into the ground (`dir·n < -0.25`) — prevents upside-down force explosions.
+- Drive/brake force applied **through the axle** (anti-squat) so full throttle doesn't loop the bike; capped by `grip × load`.
+- Air: lean drives pitch rate toward `airSpinRate`; ground: lean = weight-shift torque.
+- Nitro (`BikeControls.boost`, optional) = thrust along the bike heading **through the centre of mass** (no pitch torque), fading toward `topSpeed + NITRO.extraTopSpeed`. Physics never decides *whether* nitro fires — FlowMeter does.
+- `landed` event carries `angleError` (bike angle − slope under the touching wheel(s)), used for landing grades.
+- Crash = helmet/chest probes touch ground, or falling below `layout.minY - fallLimit`.
+
+## Controls
+Keyboard: W/↑ gas, S/↓ brake, A/← lean back (nose up), D/→ lean forward, Space jump, Shift/N nitro (hold), M mute, R restart, Esc/P pause, Enter start/continue.
+Touch (user-requested layout — keep it): big bottom thumb zones; **left zone = lean back | lean forward**, **right zone = brake | gas** (finger x-position picks the action, slide to switch, multi-touch); **JUMP button on the LEFT** above the lean pads (user asked for this); swipe up fast on the right zone also jumps; **AUTO GAS** toggle top-centre (localStorage `srx.autoGas`); **NITRO button on the RIGHT** above the gas zone (mirrors JUMP; its ring shows Flow). Flow meter sits under AUTO GAS on touch. Touch UI shows only on coarse-pointer devices or after a real touch.
+
+## Conventions
+- Assets are procedural (no external files yet). If adding GLB/textures later, verify licence + URL, keep them swappable.
+- Dispose geometries/materials/textures you create (`disposeHierarchy` in `motorcycle/parts.ts`).
+- Instanced meshes for repeated props; few shadow casters.
+- Headless browser testing: Playwright + `/usr/bin/google-chrome` with swiftshader works but renders at ~1 fps — stop the loop (`__srx.stopLoop()`) and drive with `__srx.debugStep(frames, ms, held)` (`held` also takes `nitro`). `debugInfo()` includes flow/multiplier/score/tricks/fx.
+- `.claude/launch.json` has a dev-server config and an attach-only config for a Vite server already running on :5173 (Vite refuses a second dev server for the same project).
+
+## Known limitations
+Sound is simple synthesis (no recorded samples). Single-body ragdoll. Still one level. Every clean jump (even plain AIR) counts toward the multiplier — tune `FLOW.landingsPerStep` if ×4 comes too easily. Bundle ~5 MB (Rapier WASM inlined by the compat build) → Phase 6 should split/lazy-load. 60 FPS not yet verified on real hardware.

@@ -1,0 +1,223 @@
+/**
+ * Central tuning values for STUNT RIDER X.
+ * Gameplay feel lives here so it can be tuned without touching system code.
+ * Units: metres, seconds, kilograms, newtons. World axes: +X = track forward, +Y = up, Z = across track.
+ */
+
+export const PHYSICS = {
+  /** Fixed physics step. 120 Hz keeps the suspension springs stable at high speed. */
+  timestep: 1 / 120,
+  /** Max physics steps per rendered frame (prevents the "spiral of death" after a stall). */
+  maxStepsPerFrame: 8,
+  /** Slightly stronger than Earth gravity for a snappier, arcade jump arc. */
+  gravity: -13.5,
+};
+
+export interface WheelConfig {
+  /** Suspension mount point in bike-local space (x forward, y up). */
+  mount: { x: number; y: number };
+  /** Unit direction the suspension extends along, bike-local (points down/away from the frame). */
+  axis: { x: number; y: number };
+  /** Distance from mount to wheel centre when the spring is fully extended. */
+  restLength: number;
+  /** Usable suspension travel before the bump stop. */
+  travel: number;
+  radius: number;
+  stiffness: number;
+  /** Progressive spring term (N/m^3) so big landings firm up. */
+  progressive: number;
+  damping: number;
+}
+
+const FORK_RAKE = (24 * Math.PI) / 180;
+
+export const BIKE = {
+  mass: 185, // bike + rider
+  /** Pitch inertia (kg·m²). Lower = flips faster. */
+  pitchInertia: 42,
+  centerOfMass: { x: 0.02, y: 0.05 },
+
+  rear: {
+    mount: { x: -0.7, y: 0.1 },
+    axis: { x: 0, y: -1 },
+    restLength: 0.62,
+    travel: 0.32,
+    radius: 0.34,
+    stiffness: 15000,
+    progressive: 260000,
+    damping: 1700,
+  } as WheelConfig,
+
+  front: {
+    mount: { x: 0.45, y: 0.42 },
+    axis: { x: Math.sin(FORK_RAKE), y: -Math.cos(FORK_RAKE) },
+    restLength: 1.0,
+    travel: 0.32,
+    radius: 0.34,
+    stiffness: 13000,
+    progressive: 240000,
+    damping: 1500,
+  } as WheelConfig,
+
+  forkRake: FORK_RAKE,
+
+  /** Peak drive force at the rear contact patch. */
+  engineForce: 3000,
+  topSpeed: 31, // m/s (~112 km/h)
+  brakeForce: 4600,
+  /** Tyre grip coefficient (traction limit = grip * normal load). */
+  grip: 1.15,
+  rollingResistance: 0.012,
+  airDrag: 0.32,
+
+  /** Rider weight-shift torque while on the ground (wheelies / stoppies). */
+  groundLeanTorque: 820,
+  /** Target pitch rate in the air when holding lean (rad/s). */
+  airSpinRate: 5.2,
+  /** How quickly the air pitch rate approaches the target (1/s). */
+  airSpinResponse: 7,
+  /** Passive pitch damping in the air (keeps rotation readable). */
+  airAngularDamping: 0.25,
+
+  /** Bunny-hop impulse along the bike's up axis (N·s). */
+  jumpImpulse: 820,
+  jumpCooldown: 0.55,
+
+  /** Bike-local points that end the run if they touch the ground (helmet, chest). */
+  crashProbes: [
+    { x: -0.12, y: 1.42 },
+    { x: -0.02, y: 1.05 },
+  ],
+  crashProbeRadius: 0.12,
+};
+
+export const CAMERA = {
+  fov: 55,
+  fovAtTopSpeed: 67,
+  near: 0.1,
+  far: 2200,
+  /** Offset from the bike: behind (-x), above, and to the viewer's side (+z) for a 3/4 chase view. */
+  offset: { x: -3.7, y: 1.45, z: 5.1 },
+  /** Extra pull-back per m/s of speed. */
+  speedPullBack: 0.06,
+  airLift: 1.2,
+  lookAhead: 0.2,
+  followSharpness: 6.5,
+  lookSharpness: 9,
+  maxShake: 0.45,
+};
+
+export const RENDER = {
+  maxPixelRatio: 2,
+  shadowMapSize: 2048,
+  /** Phones/tablets: fewer pixels and a smaller shadow map keep the frame rate (and controls) responsive. */
+  mobileMaxPixelRatio: 1.5,
+  mobileShadowMapSize: 1024,
+  shadowExtent: 26,
+  fogDensity: 0.0019,
+  exposure: 0.8,
+};
+
+export const TRACK = {
+  /** Visual / collider width of the riding surface. */
+  width: 6.5,
+  /** Points per metre when sampling curved ramps. */
+  rampSampleStep: 0.5,
+  dirtSampleStep: 1,
+  /** How far below the lowest track point you can fall before it counts as a crash. */
+  fallLimit: 14,
+};
+
+const DEG = Math.PI / 180;
+
+/** Trick detection and scoring (Phase 2: "Every trick is fuel"). */
+export const STUNTS = {
+  /** Air rotation needed to count a flip (a full 360° is hard to hit exactly). */
+  flipThreshold: 320 * DEG,
+  /** Positive bike angle = nose up. Air rotation > 0 = backflip. */
+  points: {
+    backflip: 500,
+    frontflip: 650,
+    /** Extra per flip after the first in the same jump. */
+    extraFlip: 250,
+    airPerSecond: 80,
+    bigAir: 200,
+    wheeliePerSecond: 120,
+    stoppiePerSecond: 180,
+  },
+  /** Air time before a jump earns anything (bumps don't count). */
+  minAirTime: 0.6,
+  bigAirTime: 1.4,
+  /** Wheelie / stoppie must last this long, above this speed, to count. */
+  minBalanceTime: 0.6,
+  minBalanceSpeed: 3,
+  /** Landing grade by angle between the bike and the ground it lands on. */
+  perfectLandingAngle: 9 * DEG,
+  goodLandingAngle: 22 * DEG,
+  /** Points factor by landing grade. */
+  gradeFactor: { perfect: 1.5, good: 1, sketchy: 0.5 },
+  /** A landing is only banked after surviving this long (a crash right after wipes it). */
+  landingSettleTime: 0.3,
+};
+
+/** Flow meter: filled by tricks, spent on nitro, multiplier from clean landings in a row. */
+export const FLOW = {
+  max: 100,
+  /** Flow gained per trick point (after the grade factor, before the multiplier). */
+  perPoint: 0.05,
+  cleanLandingBonus: 6,
+  perfectLandingBonus: 12,
+  /** Lost on a sketchy landing (also resets the multiplier). */
+  sketchyDrain: 25,
+  /** Idle drain kicks in after this long without a trick. */
+  idleDrainDelay: 5,
+  idleDrainPerSecond: 3,
+  maxMultiplier: 4,
+  /** Clean landings in a row needed for each multiplier step. */
+  landingsPerStep: 2,
+};
+
+export const NITRO = {
+  /** Flow spent per second while boosting. */
+  drainPerSecond: 30,
+  /** Minimum Flow to start a boost (once started it runs until empty or released). */
+  minToStart: 15,
+  /** Thrust along the bike's heading, applied at the centre of mass (no pitch torque). */
+  thrust: 1500,
+  /** Thrust fades out towards topSpeed + this (m/s). */
+  extraTopSpeed: 9,
+};
+
+/** Game-feel extras: slow motion and camera moves. */
+export const FEEL = {
+  perfectSlowmo: { scale: 0.45, seconds: 0.35 },
+  crashSlowmo: { scale: 0.35, seconds: 0.55 },
+  /** Extra camera distance / lift while flipping (scaled by spin rate). */
+  spinPullBack: 1.6,
+  spinLift: 0.6,
+  nitroFov: 9,
+  nitroPullBack: 0.9,
+  /** FOV punch on a perfect landing (degrees). */
+  landingKick: 5,
+};
+
+/** Pooled particles (visual only). */
+export const FX = {
+  maxDust: 600,
+  maxGlow: 300,
+  /** Phones get half. */
+  mobileScale: 0.5,
+  dustPerSecond: 70,
+  landingDust: 40,
+  nitroPerSecond: 90,
+  crashSparks: 45,
+  crashDust: 50,
+};
+
+export const AUDIO = {
+  master: 0.55,
+  engineIdleHz: 48,
+  engineMaxHz: 175,
+  /** Number of "gears" the engine pitch cycles through over the speed range. */
+  gears: 4,
+};

@@ -1,0 +1,595 @@
+import * as THREE from 'three';
+import { FEEL, FX, STUNTS, TRACK } from '../config/gameConfig';
+import { AudioManager } from '../audio/AudioManager';
+import { Effects } from '../effects/Particles';
+import { FlowMeter } from '../gameplay/FlowMeter';
+import { StuntTracker, type TrickPart } from '../gameplay/StuntTracker';
+import { FollowCamera } from '../camera/FollowCamera';
+import { Props } from '../environment/Props';
+import { createTerrainMesh, TerrainField } from '../environment/Terrain';
+import { TrackMeshes } from '../environment/Track';
+import { buildCanyonRun, surfaceAt, type TrackLayout } from '../environment/TrackLayout';
+import { LevelManager } from '../gameplay/LevelManager';
+import { InputManager } from '../input/InputManager';
+import { Motorcycle } from '../motorcycle/Motorcycle';
+import { MotorcycleController } from '../motorcycle/MotorcycleController';
+import { MotorcyclePhysics, type BikeEvents, type BikePose } from '../motorcycle/MotorcyclePhysics';
+import { Rider } from '../motorcycle/Rider';
+import { RiderRagdoll } from '../motorcycle/RiderRagdoll';
+import { initRapier, PhysicsWorld } from '../physics/PhysicsWorld';
+import { buildTrackColliders } from '../physics/TrackColliders';
+import { GameHUD } from '../ui/GameHUD';
+import { Screens } from '../ui/Screens';
+import { TouchControls } from '../ui/TouchControls';
+import { angleDiff, clamp } from '../utils/math';
+import { GameLoop } from './GameLoop';
+import { SceneManager } from './SceneManager';
+
+type State = 'title' | 'playing' | 'paused' | 'crashed' | 'finished';
+
+const nextFrame = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
+
+/**
+ * Top-level orchestrator: wires physics, rendering, input, UI and level logic together.
+ * Systems don't talk to each other directly; Game moves data between them each frame.
+ */
+export class Game {
+  state: State = 'title';
+
+  private scene!: SceneManager;
+  private physics!: PhysicsWorld;
+  private layout!: TrackLayout;
+  private level!: LevelManager;
+  private bike!: MotorcyclePhysics;
+  private bikeView!: Motorcycle;
+  private rider!: Rider;
+  private ragdoll!: RiderRagdoll;
+  private camera!: FollowCamera;
+  private track!: TrackMeshes;
+  private props!: Props;
+  private terrain!: THREE.Mesh;
+  private input!: InputManager;
+  private controller!: MotorcycleController;
+  private hud!: GameHUD;
+  private screens!: Screens;
+  private touch!: TouchControls;
+  private loop!: GameLoop;
+  private stunts!: StuntTracker;
+  private flow!: FlowMeter;
+  private fx!: Effects;
+  private fxScale = 1;
+  private audio!: AudioManager;
+  /** Slow motion: remaining real seconds and the time scale while it lasts. */
+  private slowmoLeft = 0;
+  private slowmoScale = 1;
+  /** Tricks lost in the crash this step (for the crash message). */
+  private lostTricks: TrickPart[] | null = null;
+
+  private readonly renderPose: BikePose = { x: 0, y: 0, angle: 0 };
+  private crashTimer = 0;
+  private finishTimer = 0;
+  private ragdollTime = 0;
+  private readonly cleanup: Array<() => void> = [];
+
+  constructor(private readonly container: HTMLElement) {}
+
+  async init() {
+    const ui = document.createElement('div');
+    ui.className = 'ui';
+    this.container.appendChild(ui);
+    this.screens = new Screens(ui, {
+      onStart: () => this.start(),
+      onResume: () => this.setPaused(false),
+      onRestart: () => this.restart(),
+      onCheckpoint: () => this.respawnAtCheckpoint(),
+    });
+    this.screens.show('loading');
+    await nextFrame();
+
+    try {
+      await initRapier();
+    } catch (e) {
+      this.screens.setError('Physics engine failed to load. Please reload the page.');
+      throw e;
+    }
+    try {
+      this.scene = new SceneManager(this.container);
+    } catch (e) {
+      this.screens.setError('WebGL is not available on this device or browser.');
+      throw e;
+    }
+    await nextFrame();
+
+    this.layout = buildCanyonRun();
+    this.level = new LevelManager(this.layout, 1);
+
+    // Physics
+    this.physics = new PhysicsWorld();
+    buildTrackColliders(this.physics, this.layout);
+    this.bike = new MotorcyclePhysics(this.physics, this.spawnPoint(this.layout.startX - 6));
+    this.bike.fallY = this.layout.minY - TRACK.fallLimit;
+    this.ragdoll = new RiderRagdoll(this.physics);
+    this.stunts = new StuntTracker();
+    this.flow = new FlowMeter();
+
+    // World visuals
+    const aniso = this.scene.maxAnisotropy;
+    const field = new TerrainField(this.layout);
+    this.terrain = createTerrainMesh(field, this.layout, aniso);
+    this.scene.scene.add(this.terrain);
+    await nextFrame();
+    this.track = new TrackMeshes(this.layout, aniso);
+    this.scene.scene.add(this.track.group);
+    this.props = new Props(this.layout, field);
+    this.scene.scene.add(this.props.group);
+
+    // Bike + rider
+    this.bikeView = new Motorcycle();
+    this.rider = new Rider();
+    this.bikeView.riderMount.add(this.rider.root);
+    this.scene.scene.add(this.bikeView.root);
+
+    this.camera = new FollowCamera(this.container.clientWidth / this.container.clientHeight);
+    this.camera.groundAt = (x, z) => field.height(x, z);
+
+    // Input + UI
+    this.input = new InputManager();
+    this.controller = new MotorcycleController(this.input);
+    this.hud = new GameHUD(ui);
+    this.hud.setLevel(this.layout.name, this.level.index);
+    this.hud.pauseBtn.addEventListener('click', () => this.setPaused(this.state !== 'paused'));
+    this.touch = new TouchControls(ui, this.input);
+    if (TouchControls.isTouchDevice()) this.camera.frameLift = 1.1;
+
+    // Effects + sound
+    this.fxScale = TouchControls.isTouchDevice() ? FX.mobileScale : 1;
+    this.fx = new Effects(Math.round(FX.maxDust * this.fxScale), Math.round(FX.maxGlow * this.fxScale));
+    this.scene.scene.add(this.fx.group);
+    this.fx.setViewportHeight(this.scene.renderer.domElement.height);
+    this.audio = new AudioManager();
+    this.hud.setMuted(this.audio.muted);
+    this.hud.muteBtn.addEventListener('click', () => this.toggleMute());
+    // Browsers only allow audio after a user gesture.
+    const unlock = () => this.audio.unlock();
+    window.addEventListener('pointerdown', unlock, true);
+    window.addEventListener('keydown', unlock, true);
+    this.cleanup.push(
+      () => window.removeEventListener('pointerdown', unlock, true),
+      () => window.removeEventListener('keydown', unlock, true),
+    );
+
+    const onResize = () => {
+      const w = this.container.clientWidth;
+      const h = this.container.clientHeight;
+      this.scene.resize(w, h);
+      this.camera.resize(w / h);
+      this.fx.setViewportHeight(this.scene.renderer.domElement.height);
+    };
+    window.addEventListener('resize', onResize);
+    this.cleanup.push(() => window.removeEventListener('resize', onResize));
+    const onVisibility = () => {
+      if (document.hidden && this.state === 'playing') this.setPaused(true);
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    this.cleanup.push(() => document.removeEventListener('visibilitychange', onVisibility));
+
+    // Pre-compile shaders so the first frame of riding doesn't hitch.
+    this.syncVisuals(0, 1 / 60);
+    this.scene.renderer.compile(this.scene.scene, this.camera.camera);
+
+    this.loop = new GameLoop(
+      () => this.fixedUpdate(),
+      (alpha, dt, realDt) => this.frame(alpha, dt, realDt),
+    );
+    this.loop.start();
+    this.screens.show('title');
+  }
+
+  // ---------------------------------------------------------------- state changes
+
+  private spawnPoint(x: number) {
+    const y = (surfaceAt(this.layout, x) ?? 0) + MotorcyclePhysics.standingHeight() + 0.05;
+    return { x, y };
+  }
+
+  private start() {
+    if (this.state !== 'title') return;
+    this.restart();
+  }
+
+  restart() {
+    this.level.reset();
+    this.stunts.reset();
+    this.flow.reset();
+    this.fx.clear();
+    this.hud.clearTricks();
+    this.audio.setPaused(false);
+    this.resetBikeAt(this.layout.startX - 6);
+    this.state = 'playing';
+    this.screens.show(null);
+    this.hud.show(true);
+    this.touch.show(true);
+    this.input.flush();
+  }
+
+  private respawnAtCheckpoint() {
+    if (this.state !== 'crashed') return;
+    const cp = this.level.lastCheckpoint;
+    if (cp === null) return this.restart();
+    this.resetBikeAt(cp + 1);
+    this.audio.setPaused(false);
+    this.state = 'playing';
+    this.screens.show(null);
+    this.touch.show(true);
+    this.input.flush();
+  }
+
+  private resetBikeAt(x: number) {
+    this.bike.reset(this.spawnPoint(x));
+    this.bike.body.setAngularDamping(0);
+    this.ragdoll.despawn();
+    if (this.rider.isRagdoll) {
+      this.rider.setRagdoll(false);
+      this.bikeView.riderMount.add(this.rider.root);
+      this.rider.root.position.set(0, 0, 0);
+      this.rider.root.quaternion.identity();
+    }
+    this.controller.reset();
+    this.crashTimer = this.finishTimer = 0;
+    this.stunts.clearCurrent(this.bike.pose.angle);
+    this.flow.boosting = false;
+    this.lostTricks = null;
+    this.slowmoLeft = 0;
+    this.loop.timeScale = 1;
+    this.camera.snap();
+  }
+
+  setPaused(paused: boolean) {
+    if (paused && this.state === 'playing') {
+      this.state = 'paused';
+      this.audio.setPaused(true);
+      this.screens.show('pause');
+      this.touch.show(false);
+    } else if (!paused && this.state === 'paused') {
+      this.state = 'playing';
+      this.audio.setPaused(false);
+      this.screens.show(null);
+      this.touch.show(true);
+      this.input.flush();
+    }
+  }
+
+  private toggleMute() {
+    this.audio.unlock();
+    this.audio.setMuted(!this.audio.muted);
+    this.hud.setMuted(this.audio.muted);
+  }
+
+  private startSlowmo(s: { scale: number; seconds: number }) {
+    this.slowmoScale = s.scale;
+    this.slowmoLeft = Math.max(this.slowmoLeft, s.seconds);
+    this.loop.timeScale = s.scale;
+  }
+
+  // ---------------------------------------------------------------- simulation
+
+  private fixedUpdate() {
+    if (this.state === 'title' || this.state === 'paused') return;
+    const playing = this.state === 'playing';
+    const controls = playing ? this.controller.forStep() : { throttle: 0, brake: this.state === 'finished' ? 0.6 : 0, pitch: 0, jump: false, boost: 0 };
+    // Flow is stepped at the physics rate so nitro use stays deterministic.
+    controls.boost = playing ? this.flow.step(this.physicsDt, this.controller.nitroHeld) : 0;
+    if (!playing) this.flow.boosting = false;
+    const pre = this.bike.step(controls);
+    this.physics.step();
+    const post = this.bike.postStep();
+    const ev = { ...pre, ...post };
+    if (playing) this.updateStunts(ev);
+    this.handleEvents(ev);
+
+    if (this.state === 'playing') {
+      this.level.time += this.physicsDt;
+      if (this.bike.airborne) this.level.totalAir += this.physicsDt;
+      const hit = this.level.track(this.bike.pose.x);
+      if (hit === 'checkpoint') this.hud.flash('CHECKPOINT');
+      else if (hit === 'finish') this.onFinish();
+    }
+  }
+
+  private get physicsDt() {
+    return this.physics.world.timestep;
+  }
+
+  /** Trick detection → Flow / score / HUD / sound. Runs once per physics step while playing. */
+  private updateStunts(ev: BikeEvents) {
+    const res = this.stunts.step(this.bike, ev, this.physicsDt);
+    for (const tr of res.banked) {
+      const s = this.flow.addTrick(tr);
+      const title = tr.parts.map((p) => p.name).join(' + ');
+      const bits = [tr.grade ? tr.grade.toUpperCase() : '', `+${s.points.toLocaleString('en-US')}`];
+      if (s.multiplier > 1) bits.push(`×${s.multiplier}`);
+      if (tr.grade === 'sketchy') bits.push('· FLOW LOST');
+      if (s.multiplierUp) bits.push(`· MULTIPLIER ×${this.flow.multiplier}!`);
+      this.hud.trick(title, bits.filter(Boolean).join('  '), tr.grade ?? 'ground');
+      this.audio.trick(tr.grade, s.multiplierUp);
+    }
+    if (res.sketchy) {
+      this.flow.sketchy();
+      this.hud.trick('SKETCHY LANDING', 'FLOW LOST · MULTIPLIER RESET', 'sketchy');
+      this.audio.trick('sketchy', false);
+    }
+    this.lostTricks = res.lost;
+  }
+
+  private handleEvents(ev: BikeEvents) {
+    if (ev.landed && this.state === 'playing') {
+      const { impact, airTime, angleError } = ev.landed;
+      this.camera.shake(Math.min(0.6, impact * 0.045));
+      this.audio.land(impact);
+      this.landingDust(impact);
+      // Perfect touchdown after a real jump: a beat of slow motion and a FOV kick.
+      if (airTime >= STUNTS.minAirTime && Math.abs(angleError) <= STUNTS.perfectLandingAngle) {
+        this.startSlowmo(FEEL.perfectSlowmo);
+        this.camera.kick(FEEL.landingKick);
+      }
+    }
+    if (ev.crashed && this.state === 'playing') this.onCrash(ev.crashed);
+  }
+
+  private onCrash(reason: 'head' | 'fell') {
+    this.state = 'crashed';
+    this.level.crashes++;
+    const hadFlow = this.flow.flow > 1;
+    this.flow.crash();
+    this.startSlowmo(FEEL.crashSlowmo);
+    this.audio.crash();
+    this.crashFx();
+    const lost = this.lostTricks;
+    if (lost?.length) {
+      this.hud.trick(`${lost.map((p) => p.name).join(' + ')}`, 'LOST IN THE CRASH', 'lost');
+      this.audio.lost();
+    }
+    this.crashTimer = reason === 'fell' ? 0.9 : 1.6;
+    this.camera.shake(0.85);
+    this.touch.show(false);
+    // Throw the rider.
+    const p = this.bike.pose;
+    const chest = this.bike.localToWorld({ x: -0.12, y: 0.95 }, p);
+    const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), p.angle);
+    const v = this.bike.velocity;
+    this.ragdoll.spawn({ x: chest.x, y: chest.y, z: 0 }, { x: q.x, y: q.y, z: q.z, w: q.w }, v, this.bike.angularVelocity);
+    this.rider.setRagdoll(true);
+    this.scene.scene.add(this.rider.root);
+    this.ragdollTime = 0;
+    const a = angleDiff(p.angle, 0);
+    let msg: string;
+    if (reason === 'fell') msg = 'You fell into the canyon.';
+    else if (lost?.length) msg = `So close: ${lost.map((t) => t.name.toLowerCase()).join(' + ')} lost. Level out to match the landing slope.`;
+    else if (a > 1.2) msg = 'Looped out. Ease off the lean back sooner.';
+    else if (a < -0.7) msg = 'Nose-dived. Lean back to level the bike before you land.';
+    else msg = 'Head-first into the dirt. Match the landing slope!';
+    if (hadFlow) msg += ' Your Flow was wiped.';
+    this.screens.setCrash(msg, this.level.lastCheckpoint !== null);
+  }
+
+  private onFinish() {
+    this.state = 'finished';
+    this.finishTimer = 1.5;
+    this.touch.show(false);
+    this.hud.flash('FINISH!', 1.5);
+    const bestTime = this.level.commitBest();
+    const bestScore = this.level.commitBestScore(this.flow.score);
+    this.screens.setFinish({
+      time: this.level.time,
+      bestTime: bestTime.best,
+      newBestTime: bestTime.isNew,
+      score: this.flow.score,
+      bestScore: bestScore.best,
+      newBestScore: bestScore.isNew,
+      tricks: this.stunts.tricksLanded,
+      perfect: this.stunts.perfectLandings,
+      crashes: this.level.crashes,
+    });
+  }
+
+  // ---------------------------------------------------------------- per-frame
+
+  private frame(alpha: number, dt: number, realDt = dt) {
+    if (this.slowmoLeft > 0) {
+      this.slowmoLeft -= realDt;
+      this.loop.timeScale = this.slowmoLeft > 0 && this.state !== 'paused' ? this.slowmoScale : 1;
+    }
+    this.handleMenuInput();
+    if (this.state === 'playing') this.controller.update(dt);
+
+    if (this.crashTimer > 0) {
+      this.crashTimer -= dt;
+      if (this.crashTimer <= 0 && this.state === 'crashed') this.screens.show('crash');
+    }
+    if (this.finishTimer > 0) {
+      this.finishTimer -= dt;
+      if (this.finishTimer <= 0 && this.state === 'finished') this.screens.show('finish');
+    }
+
+    this.syncVisuals(alpha, dt);
+    this.scene.render(this.camera.camera);
+  }
+
+  private handleMenuInput() {
+    const i = this.input;
+    if (i.consume('pause')) {
+      if (this.state === 'playing') this.setPaused(true);
+      else if (this.state === 'paused') this.setPaused(false);
+    }
+    if (i.consume('restart') && this.state !== 'title') this.restart();
+    if (i.consume('mute')) this.toggleMute();
+    if (i.consume('confirm')) {
+      if (this.state === 'title') this.start();
+      else if (this.state === 'crashed' && this.screens.current === 'crash') this.respawnAtCheckpoint();
+      else if (this.state === 'finished' && this.screens.current === 'finish') this.restart();
+      else if (this.state === 'paused') this.setPaused(false);
+    }
+  }
+
+  private syncVisuals(alpha: number, dt: number) {
+    const b = this.bike;
+    const paused = this.state === 'paused' || this.state === 'title';
+    const a = paused ? 1 : alpha;
+    const rp = this.renderPose;
+    rp.x = b.prevPose.x + (b.pose.x - b.prevPose.x) * a;
+    rp.y = b.prevPose.y + (b.pose.y - b.prevPose.y) * a;
+    rp.angle = b.prevPose.angle + angleDiff(b.pose.angle, b.prevPose.angle) * a;
+
+    const vdt = paused ? 0 : dt;
+    this.bikeView.update(b, rp, vdt || 1 / 60);
+
+    if (this.rider.isRagdoll && this.ragdoll.body) {
+      this.ragdollTime += vdt;
+      const t = this.ragdoll.body.translation();
+      const r = this.ragdoll.body.rotation();
+      this.rider.root.position.set(t.x, t.y, t.z);
+      this.rider.root.quaternion.set(r.x, r.y, r.z, r.w);
+      this.rider.updateRagdoll(this.ragdollTime);
+    } else {
+      const comp = (b.rear.compression + b.front.compression) * 0.5;
+      this.rider.updateRiding(this.controller.controls.pitch, comp, b.airborne, vdt || 1 / 60);
+    }
+
+    // Camera follows the rider when thrown off (it's more dramatic), otherwise the bike.
+    let tx = rp.x;
+    let ty = rp.y;
+    if (this.rider.isRagdoll && this.ragdoll.body && this.state === 'crashed') {
+      const t = this.ragdoll.body.translation();
+      // Frame both bike and rider, unless the rider has dropped into a ravine.
+      if (t.y > ty - 4 && Math.abs(t.x - tx) < 25) {
+        tx = (tx + t.x) / 2;
+        ty = (ty + t.y) / 2;
+      }
+    }
+    const v = b.velocity;
+    const flipping = this.state === 'playing' && !b.crashed;
+    this.camera.update({ x: tx, y: ty, angle: rp.angle, vx: v.x, vy: v.y, airborne: b.airborne, spin: flipping ? b.angularVelocity : 0, nitro: this.flow.boosting }, vdt);
+    this.scene.followShadow(rp.x, rp.y);
+    this.props.update(vdt);
+
+    if (vdt > 0) this.emitFx(vdt, rp);
+    this.fx.update(vdt);
+    const ctl = this.controller.controls;
+    this.audio.update(
+      {
+        throttle: this.state === 'playing' ? ctl.throttle : 0,
+        speed: b.speed,
+        wheelSpin: b.rear.spinRate,
+        airborne: b.airborne,
+        nitro: this.flow.boosting,
+        running: this.state === 'playing' || this.state === 'finished',
+      },
+      vdt || 1 / 60,
+    );
+
+    if (this.state !== 'title') {
+      const speedKmh = b.speed * 3.6;
+      this.hud.update(speedKmh, this.level.remaining(b.pose.x), this.level.progress(b.pose.x), this.level.time, vdt);
+      const f = this.flow;
+      this.hud.updateFlow(f.fraction, f.multiplier, f.score, f.ready, f.boosting, this.state === 'playing' ? this.stunts.live : '');
+      if (this.touch.isVisible) this.touch.setNitro(f.fraction, f.ready, f.boosting);
+    }
+  }
+
+  // ---------------------------------------------------------------- effects
+
+  /** Continuous effects: rear-wheel dust and the nitro flame. */
+  private emitFx(dt: number, rp: BikePose) {
+    const b = this.bike;
+    const e = this.fx.e;
+    const sp = Math.abs(b.speed);
+    if (b.rear.grounded && !b.crashed && sp > 1) {
+      const th = this.state === 'playing' ? this.controller.controls.throttle : 0;
+      const n = this.fx.dustCount(FX.dustPerSecond * this.fxScale * clamp(sp / 18, 0, 1.2) * (0.3 + 0.7 * th), dt);
+      if (n > 0) {
+        Object.assign(e, { x: b.rear.contact.x - 0.15, y: b.rear.contact.y + 0.12, z: (Math.random() - 0.5) * 0.4, vx: b.velocity.x * 0.2 - 1.2, vy: 1 + th, vz: 0.4, spread: 1.1 });
+        Object.assign(e, { life: 0.7, lifeJitter: 0.7, size0: 0.3, size1: 1.4, r: 0.78, g: 0.62, b: 0.45, alpha: 0.3, gravity: -0.5, drag: 1.4 });
+        this.fx.dust.emit(e, n);
+      }
+    }
+    if (this.flow.boosting && !b.crashed) {
+      const n = this.fx.glowCount(FX.nitroPerSecond * this.fxScale, dt);
+      if (n > 0) {
+        const ex = b.localToWorld({ x: -0.98, y: 0.48 }, rp);
+        const hx = Math.cos(rp.angle);
+        const hy = Math.sin(rp.angle);
+        const v = b.velocity;
+        Object.assign(e, { x: ex.x, y: ex.y, z: 0.17, vx: v.x * 0.7 - hx * 7, vy: v.y * 0.7 - hy * 7, vz: 0, spread: 0.7 });
+        Object.assign(e, { life: 0.16, lifeJitter: 0.12, size0: 0.5, size1: 0.12, r: 0.12, g: 0.62, b: 1, alpha: 0.95, gravity: 0, drag: 3 });
+        this.fx.glow.emit(e, Math.ceil(n * 0.6));
+        Object.assign(e, { r: 1, g: 0.55, b: 0.1, size0: 0.32, life: 0.1, lifeJitter: 0.06 });
+        this.fx.glow.emit(e, Math.max(1, Math.floor(n * 0.4)));
+      }
+    }
+  }
+
+  private landingDust(impact: number) {
+    const b = this.bike;
+    const e = this.fx.e;
+    const n = Math.round(FX.landingDust * this.fxScale * clamp(impact / 10, 0.3, 1.5));
+    for (const w of b.wheels) {
+      if (!w.grounded) continue;
+      Object.assign(e, { x: w.contact.x, y: w.contact.y + 0.1, z: 0, vx: b.velocity.x * 0.25, vy: 1.6, vz: 0, spread: 2.4 });
+      Object.assign(e, { life: 0.6, lifeJitter: 0.8, size0: 0.35, size1: 1.8, r: 0.8, g: 0.64, b: 0.47, alpha: 0.42, gravity: -0.8, drag: 2.2 });
+      this.fx.dust.emit(e, n);
+    }
+  }
+
+  private crashFx() {
+    const b = this.bike;
+    const e = this.fx.e;
+    const p = b.pose;
+    const v = b.velocity;
+    Object.assign(e, { x: p.x, y: p.y + 0.3, z: 0.1, vx: v.x * 0.3, vy: 3, vz: 0, spread: 5 });
+    Object.assign(e, { life: 0.35, lifeJitter: 0.5, size0: 0.14, size1: 0.05, r: 1, g: 0.6, b: 0.12, alpha: 1, gravity: -13, drag: 0.6 });
+    this.fx.glow.emit(e, Math.round(FX.crashSparks * this.fxScale));
+    Object.assign(e, { vy: 1.4, spread: 3, life: 0.8, lifeJitter: 1, size0: 0.5, size1: 2.4, r: 0.76, g: 0.6, b: 0.44, alpha: 0.45, gravity: -0.6, drag: 1.8 });
+    this.fx.dust.emit(e, Math.round(FX.crashDust * this.fxScale));
+  }
+
+  /** For automated tests: advance the game deterministically without rAF. */
+  debugStep(frames: number, frameMs = 1000 / 60, held: Partial<Record<'accelerate' | 'brake' | 'leanBack' | 'leanForward' | 'nitro', boolean>> = {}) {
+    const ctl = this.controller.controls;
+    for (let f = 0; f < frames; f++) {
+      if (this.state === 'playing') {
+        this.controller.nitroHeld = !!held.nitro;
+        ctl.throttle = held.accelerate ? 1 : 0;
+        ctl.brake = held.brake ? 1 : 0;
+        ctl.pitch = (held.leanBack ? 1 : 0) - (held.leanForward ? 1 : 0);
+      }
+      const steps = Math.round(frameMs / 1000 / this.physicsDt);
+      for (let s = 0; s < steps; s++) this.fixedUpdate();
+      this.syncVisuals(1, frameMs / 1000);
+    }
+    this.scene.render(this.camera.camera);
+  }
+
+  debugInfo() {
+    return { flow: this.flow.flow, multiplier: this.flow.multiplier, score: this.flow.score, boosting: this.flow.boosting, tricks: this.stunts.tricksLanded, fx: this.fx.dust.live + this.fx.glow.live, state: this.state, x: this.bike.pose.x, y: this.bike.pose.y, angle: this.bike.pose.angle, speed: this.bike.speed, airborne: this.bike.airborne, crashed: this.bike.crashed, info: this.scene.renderer.info.render };
+  }
+
+  stopLoop() {
+    this.loop.stop();
+  }
+
+  dispose() {
+    this.loop.stop();
+    this.cleanup.forEach((f) => f());
+    this.input.dispose();
+    this.audio.dispose();
+    this.fx.dispose();
+    this.bikeView.dispose();
+    this.rider.dispose();
+    this.track.dispose();
+    this.props.dispose();
+    this.terrain.geometry.dispose();
+    (this.terrain.material as THREE.Material).dispose();
+    this.physics.dispose();
+    this.scene.dispose();
+  }
+}
