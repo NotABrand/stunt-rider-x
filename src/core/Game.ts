@@ -1,14 +1,17 @@
 import * as THREE from 'three';
-import { FEEL, FX, STUNTS, TRACK } from '../config/gameConfig';
+import { FEEL, FX, RENDER, STUNTS, TRACK } from '../config/gameConfig';
+import { THEMES, type Theme } from '../config/themes';
+import { GapFill } from '../environment/GapFill';
+import { LEVELS, levelById, type LevelDef, type LevelId } from '../gameplay/Levels';
 import { AudioManager } from '../audio/AudioManager';
 import { Effects } from '../effects/Particles';
 import { FlowMeter } from '../gameplay/FlowMeter';
 import { StuntTracker, type TrickPart } from '../gameplay/StuntTracker';
 import { FollowCamera } from '../camera/FollowCamera';
 import { Props } from '../environment/Props';
-import { createTerrainMesh, TerrainField } from '../environment/Terrain';
+import { createTerrainMesh, TerrainField, type TerrainMesh } from '../environment/Terrain';
 import { TrackMeshes } from '../environment/Track';
-import { buildCanyonRun, surfaceAt, type TrackLayout } from '../environment/TrackLayout';
+import { surfaceAt, type TrackLayout } from '../environment/TrackLayout';
 import { LevelManager } from '../gameplay/LevelManager';
 import { InputManager } from '../input/InputManager';
 import { Motorcycle } from '../motorcycle/Motorcycle';
@@ -45,9 +48,12 @@ export class Game {
   private rider!: Rider;
   private ragdoll!: RiderRagdoll;
   private camera!: FollowCamera;
-  private track!: TrackMeshes;
-  private props!: Props;
-  private terrain!: THREE.Mesh;
+  private track?: TrackMeshes;
+  private props?: Props;
+  private terrain?: TerrainMesh;
+  private gapFill?: GapFill;
+  private levelDef!: LevelDef;
+  private theme!: Theme;
   private input!: InputManager;
   private controller!: MotorcycleController;
   private hud!: GameHUD;
@@ -100,28 +106,12 @@ export class Game {
     }
     await nextFrame();
 
-    this.layout = buildCanyonRun();
-    this.level = new LevelManager(this.layout, 1);
-
-    // Physics
+    // Physics (the track's colliders are added per level in buildLevel)
     this.physics = new PhysicsWorld();
-    buildTrackColliders(this.physics, this.layout);
-    this.bike = new MotorcyclePhysics(this.physics, this.spawnPoint(this.layout.startX - 6));
-    this.bike.fallY = this.layout.minY - TRACK.fallLimit;
+    this.bike = new MotorcyclePhysics(this.physics, { x: 0, y: 5 });
     this.ragdoll = new RiderRagdoll(this.physics);
     this.stunts = new StuntTracker();
     this.flow = new FlowMeter();
-
-    // World visuals
-    const aniso = this.scene.maxAnisotropy;
-    const field = new TerrainField(this.layout);
-    this.terrain = createTerrainMesh(field, this.layout, aniso);
-    this.scene.scene.add(this.terrain);
-    await nextFrame();
-    this.track = new TrackMeshes(this.layout, aniso);
-    this.scene.scene.add(this.track.group);
-    this.props = new Props(this.layout, field);
-    this.scene.scene.add(this.props.group);
 
     // Bike + rider
     this.bikeView = new Motorcycle();
@@ -130,13 +120,11 @@ export class Game {
     this.scene.scene.add(this.bikeView.root);
 
     this.camera = new FollowCamera(this.container.clientWidth / this.container.clientHeight);
-    this.camera.groundAt = (x, z) => field.height(x, z);
 
     // Input + UI
     this.input = new InputManager();
     this.controller = new MotorcycleController(this.input);
     this.hud = new GameHUD(ui);
-    this.hud.setLevel(this.layout.name, this.level.index);
     this.hud.pauseBtn.addEventListener('click', () => this.setPaused(this.state !== 'paused'));
     this.touch = new TouchControls(ui, this.input);
     if (TouchControls.isTouchDevice()) this.camera.frameLift = 1.1;
@@ -173,6 +161,8 @@ export class Game {
     document.addEventListener('visibilitychange', onVisibility);
     this.cleanup.push(() => document.removeEventListener('visibilitychange', onVisibility));
 
+    await this.buildLevel(LEVELS[0]);
+
     // Pre-compile shaders so the first frame of riding doesn't hitch.
     this.syncVisuals(0, 1 / 60);
     this.scene.renderer.compile(this.scene.scene, this.camera.camera);
@@ -183,6 +173,72 @@ export class Game {
     );
     this.loop.start();
     this.screens.show('title');
+  }
+
+  // ---------------------------------------------------------------- levels
+
+  /** Build everything level-specific: track colliders, landscape, lighting. Bike, rider, camera, UI stay. */
+  private async buildLevel(def: LevelDef) {
+    this.disposeLevel();
+    this.levelDef = def;
+    this.theme = THEMES[def.theme];
+    this.layout = def.build();
+    this.level = new LevelManager(this.layout, def.index);
+
+    this.physics.clearGround();
+    buildTrackColliders(this.physics, this.layout);
+    this.ragdoll.despawn();
+    this.bike.fallY = this.layout.minY - TRACK.fallLimit;
+
+    this.scene.applyTheme(this.theme);
+    const aniso = this.scene.maxAnisotropy;
+    const field = new TerrainField(this.layout, this.theme);
+    this.terrain = createTerrainMesh(field, this.layout, this.theme, aniso);
+    this.scene.scene.add(this.terrain.mesh);
+    await nextFrame();
+    this.track = new TrackMeshes(this.layout, this.theme, aniso);
+    this.props = new Props(this.layout, field, this.theme, TouchControls.isTouchDevice() ? RENDER.mobilePropScale : 1);
+    this.gapFill = new GapFill(this.layout, field, this.theme);
+    this.scene.scene.add(this.track.group, this.props.group, this.gapFill.group);
+    this.camera.groundAt = (x, z) => field.height(x, z);
+    this.hud.setLevel(def.name, def.index);
+    this.fx.clear();
+    this.resetBikeAt(this.layout.startX - 6);
+  }
+
+  private disposeLevel() {
+    if (this.terrain) {
+      this.scene.scene.remove(this.terrain.mesh);
+      this.terrain.dispose();
+    }
+    for (const part of [this.track, this.props, this.gapFill]) {
+      if (!part) continue;
+      this.scene.scene.remove(part.group);
+      part.dispose();
+    }
+    this.terrain = this.track = this.props = this.gapFill = undefined;
+  }
+
+  /** Switch to a level (if it isn't loaded) and start riding it. */
+  async loadLevel(id: LevelId) {
+    const def = levelById(id);
+    if (!def) return;
+    if (def.id !== this.levelDef.id) {
+      this.state = 'title';
+      this.hud.show(false);
+      this.touch.show(false);
+      this.screens.setLoading(def.name);
+      this.screens.show('loading');
+      await nextFrame();
+      await this.buildLevel(def);
+      this.syncVisuals(0, 1 / 60);
+      this.scene.renderer.compile(this.scene.scene, this.camera.camera);
+    }
+    this.restart();
+  }
+
+  get currentLevel(): LevelId {
+    return this.levelDef.id;
   }
 
   // ---------------------------------------------------------------- state changes
@@ -240,7 +296,7 @@ export class Game {
     this.flow.boosting = false;
     this.lostTricks = null;
     this.slowmoLeft = 0;
-    this.loop.timeScale = 1;
+    if (this.loop) this.loop.timeScale = 1;
     this.camera.snap();
   }
 
@@ -363,7 +419,7 @@ export class Game {
     this.ragdollTime = 0;
     const a = angleDiff(p.angle, 0);
     let msg: string;
-    if (reason === 'fell') msg = 'You fell into the canyon.';
+    if (reason === 'fell') msg = `You fell into the ${this.theme.fall}.`;
     else if (lost?.length) msg = `So close: ${lost.map((t) => t.name.toLowerCase()).join(' + ')} lost. Level out to match the landing slope.`;
     else if (a > 1.2) msg = 'Looped out. Ease off the lean back sooner.';
     else if (a < -0.7) msg = 'Nose-dived. Lean back to level the bike before you land.';
@@ -470,9 +526,13 @@ export class Game {
     const flipping = this.state === 'playing' && !b.crashed;
     this.camera.update({ x: tx, y: ty, angle: rp.angle, vx: v.x, vy: v.y, airborne: b.airborne, spin: flipping ? b.angularVelocity : 0, nitro: this.flow.boosting }, vdt);
     this.scene.followShadow(rp.x, rp.y);
-    this.props.update(vdt);
+    this.props?.update(vdt);
+    this.gapFill?.update(vdt);
 
-    if (vdt > 0) this.emitFx(vdt, rp);
+    if (vdt > 0) {
+      this.emitFx(vdt, rp);
+      if (this.theme.embers) this.emitEmbers(vdt, rp);
+    }
     this.fx.update(vdt);
     const ctl = this.controller.controls;
     this.audio.update(
@@ -508,7 +568,8 @@ export class Game {
       const n = this.fx.dustCount(FX.dustPerSecond * this.fxScale * clamp(sp / 18, 0, 1.2) * (0.3 + 0.7 * th), dt);
       if (n > 0) {
         Object.assign(e, { x: b.rear.contact.x - 0.15, y: b.rear.contact.y + 0.12, z: (Math.random() - 0.5) * 0.4, vx: b.velocity.x * 0.2 - 1.2, vy: 1 + th, vz: 0.4, spread: 1.1 });
-        Object.assign(e, { life: 0.7, lifeJitter: 0.7, size0: 0.3, size1: 1.4, r: 0.78, g: 0.62, b: 0.45, alpha: 0.3, gravity: -0.5, drag: 1.4 });
+        const [r, g, bl] = this.theme.dust;
+        Object.assign(e, { life: 0.7, lifeJitter: 0.7, size0: 0.3, size1: 1.4, r, g, b: bl, alpha: 0.3, gravity: -0.5, drag: 1.4 });
         this.fx.dust.emit(e, n);
       }
     }
@@ -528,6 +589,19 @@ export class Game {
     }
   }
 
+  /** Volcano: embers drifting up around the bike. */
+  private emitEmbers(dt: number, rp: BikePose) {
+    const n = this.fx.glowCount(FX.embersPerSecond * this.fxScale, dt);
+    const e = this.fx.e;
+    for (let i = 0; i < n; i++) {
+      const x = rp.x + (Math.random() * 40 - 8);
+      const z = Math.random() * 16 - 10;
+      const y = (this.camera.groundAt?.(x, z) ?? rp.y) + Math.random() * 1.5;
+      Object.assign(e, { x, y, z, vx: 0.4, vy: 1.4, vz: 0, spread: 0.5, life: 1.6, lifeJitter: 1.4, size0: 0.09, size1: 0.03, r: 1, g: 0.45, b: 0.08, alpha: 1, gravity: 0.2, drag: 0.3 });
+      this.fx.glow.emit(e, 1);
+    }
+  }
+
   private landingDust(impact: number) {
     const b = this.bike;
     const e = this.fx.e;
@@ -535,7 +609,8 @@ export class Game {
     for (const w of b.wheels) {
       if (!w.grounded) continue;
       Object.assign(e, { x: w.contact.x, y: w.contact.y + 0.1, z: 0, vx: b.velocity.x * 0.25, vy: 1.6, vz: 0, spread: 2.4 });
-      Object.assign(e, { life: 0.6, lifeJitter: 0.8, size0: 0.35, size1: 1.8, r: 0.8, g: 0.64, b: 0.47, alpha: 0.42, gravity: -0.8, drag: 2.2 });
+      const [r, g, bl] = this.theme.dust;
+      Object.assign(e, { life: 0.6, lifeJitter: 0.8, size0: 0.35, size1: 1.8, r, g, b: bl, alpha: 0.42, gravity: -0.8, drag: 2.2 });
       this.fx.dust.emit(e, n);
     }
   }
@@ -548,7 +623,8 @@ export class Game {
     Object.assign(e, { x: p.x, y: p.y + 0.3, z: 0.1, vx: v.x * 0.3, vy: 3, vz: 0, spread: 5 });
     Object.assign(e, { life: 0.35, lifeJitter: 0.5, size0: 0.14, size1: 0.05, r: 1, g: 0.6, b: 0.12, alpha: 1, gravity: -13, drag: 0.6 });
     this.fx.glow.emit(e, Math.round(FX.crashSparks * this.fxScale));
-    Object.assign(e, { vy: 1.4, spread: 3, life: 0.8, lifeJitter: 1, size0: 0.5, size1: 2.4, r: 0.76, g: 0.6, b: 0.44, alpha: 0.45, gravity: -0.6, drag: 1.8 });
+    const [r, g, bl] = this.theme.dust;
+    Object.assign(e, { vy: 1.4, spread: 3, life: 0.8, lifeJitter: 1, size0: 0.5, size1: 2.4, r, g, b: bl, alpha: 0.45, gravity: -0.6, drag: 1.8 });
     this.fx.dust.emit(e, Math.round(FX.crashDust * this.fxScale));
   }
 
@@ -585,10 +661,7 @@ export class Game {
     this.fx.dispose();
     this.bikeView.dispose();
     this.rider.dispose();
-    this.track.dispose();
-    this.props.dispose();
-    this.terrain.geometry.dispose();
-    (this.terrain.material as THREE.Material).dispose();
+    this.disposeLevel();
     this.physics.dispose();
     this.scene.dispose();
   }

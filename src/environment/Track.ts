@@ -2,11 +2,12 @@ import * as THREE from 'three';
 import { TRACK } from '../config/gameConfig';
 import type { Vec2 } from '../utils/math';
 import type { TrackLayout, TrackPiece } from './TrackLayout';
-import { createDirtRoadTextures, createHazardTexture, createRockTextures, createWoodTextures } from './textures';
+import type { Theme } from '../config/themes';
+import { createDirtRoadTextures, createHazardTexture, createMetalPlateTextures, createRockTextures, createWoodTextures } from './textures';
 
 /**
- * Visual meshes for the riding line: packed-dirt road, wooden ramps with hazard-striped edges,
- * and rock faces where the track drops into a ravine. Colliders are built separately
+ * Visual meshes for the riding line: road surface (dirt / mud / packed snow / ash by theme),
+ * wooden or steel ramps with hazard-striped edges, and rock faces where the track drops into a gap. Colliders are built separately
  * (physics/TrackColliders.ts) from the same layout so they always match.
  */
 
@@ -60,19 +61,20 @@ export class TrackMeshes {
   readonly group = new THREE.Group();
   private readonly disposables: Array<{ dispose(): void }> = [];
 
-  constructor(layout: TrackLayout, anisotropy: number) {
+  constructor(layout: TrackLayout, theme: Theme, anisotropy: number) {
     this.group.name = 'track';
     const hw = TRACK.width / 2;
-    const road = createDirtRoadTextures(anisotropy);
-    const wood = createWoodTextures(anisotropy);
-    const rock = createRockTextures(anisotropy);
+    const road = createDirtRoadTextures(anisotropy, theme.road);
+    const wood = theme.ramp.style === 'metal' ? createMetalPlateTextures(anisotropy) : createWoodTextures(anisotropy);
+    const rock = createRockTextures(anisotropy, theme.terrain.rock, theme.terrain.rockBand);
     const hazard = createHazardTexture();
 
     const roadMat = new THREE.MeshStandardMaterial({ map: road.map, normalMap: road.normalMap, roughness: 0.92, normalScale: new THREE.Vector2(0.9, 0.9) });
-    const deckMat = new THREE.MeshStandardMaterial({ map: wood.map, normalMap: wood.normalMap, roughness: 0.78, normalScale: new THREE.Vector2(0.8, 0.8) });
+    const metal = theme.ramp.style === 'metal';
+    const deckMat = new THREE.MeshStandardMaterial({ map: wood.map, normalMap: wood.normalMap, roughness: metal ? 0.45 : 0.78, metalness: metal ? 0.6 : 0, normalScale: new THREE.Vector2(0.8, 0.8) });
     const sideWood = wood.map.clone();
     sideWood.needsUpdate = true;
-    const sideMat = new THREE.MeshStandardMaterial({ map: sideWood, color: 0x8a6a52, roughness: 0.85, side: THREE.DoubleSide });
+    const sideMat = new THREE.MeshStandardMaterial({ map: sideWood, color: theme.ramp.side, roughness: metal ? 0.55 : 0.85, metalness: metal ? 0.5 : 0, side: THREE.DoubleSide });
     const trimMat = new THREE.MeshStandardMaterial({ map: hazard, roughness: 0.5, metalness: 0.2 });
     const rockMat = new THREE.MeshStandardMaterial({ map: rock.map, normalMap: rock.normalMap, roughness: 0.95, side: THREE.DoubleSide });
     this.disposables.push(road.map, road.normalMap, wood.map, wood.normalMap, sideWood, rock.map, rock.normalMap, hazard, roadMat, deckMat, sideMat, trimMat, rockMat);

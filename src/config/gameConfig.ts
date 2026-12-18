@@ -113,6 +113,8 @@ export const RENDER = {
   /** Phones/tablets: fewer pixels and a smaller shadow map keep the frame rate (and controls) responsive. */
   mobileMaxPixelRatio: 1.5,
   mobileShadowMapSize: 1024,
+  /** Phones get this share of the scenery props. */
+  mobilePropScale: 0.6,
   shadowExtent: 26,
   fogDensity: 0.0019,
   exposure: 0.8,
@@ -212,6 +214,8 @@ export const FX = {
   nitroPerSecond: 90,
   crashSparks: 45,
   crashDust: 50,
+  /** Volcano landscape only. */
+  embersPerSecond: 14,
 };
 
 export const AUDIO = {

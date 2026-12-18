@@ -56,7 +56,7 @@ export class Screens {
           <span><kbd>M</kbd></span><b>Mute</b>
         </div>`;
 
-    this.add('loading', `<div class="panel center"><div class="logo small">STUNT RIDER <em>X</em></div><div class="loader"><div></div></div><p class="muted">Loading the canyon…</p></div>`);
+    this.add('loading', `<div class="panel center"><div class="logo small">STUNT RIDER <em>X</em></div><div class="loader"><div></div></div><p class="muted loading-text">Loading…</p></div>`);
     this.add('error', `<div class="panel center"><div class="logo small">STUNT RIDER <em>X</em></div><p class="error-text"></p></div>`);
     this.add(
       'title',
@@ -144,6 +144,10 @@ export class Screens {
     set('.stat-crashes', String(r.crashes));
     const news = [r.newBestTime ? 'NEW BEST TIME' : '', r.newBestScore ? 'NEW BEST SCORE' : ''].filter(Boolean);
     set('.finish-new', news.join(' · '));
+  }
+
+  setLoading(levelName: string) {
+    (this.screens.get('loading')!.querySelector('.loading-text') as HTMLElement).textContent = `Loading ${levelName}…`;
   }
 
   setError(msg: string) {
