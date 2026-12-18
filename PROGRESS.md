@@ -79,5 +79,35 @@ Not verified / limitations:
 - Multiplier is generous: plain AIR jumps count as clean landings. Tune `FLOW.landingsPerStep` / `STUNTS.minAirTime`.
 - Still one level; single-body ragdoll; no ghosts/replays yet (Phase 4 — determinism test already in place).
 
+## Phase 3 — Levels & progression (built 2026-12-19, branch `phase-3`, awaiting user play-test)
+Scope chosen by the user: 5 levels, star gates, 3 stars per level, new landscapes.
+- **Landscapes as data** (`src/config/themes.ts`): sky, sun, fog, lights, env map, terrain shape (canyon /
+  hills / mountains / volcanic / cliffs), ground/rock/road colours, wood or metal ramps, instanced props,
+  gap fill (water, lava, sea), dust colour, embers. Canyon Run was ported first and renders identically
+  (same draw calls and triangles as before).
+- **Level loading without reload**: `Game.loadLevel(id)` swaps colliders (`PhysicsWorld.clearGround`), landscape
+  and lighting (`SceneManager.applyTheme`). Two full cycles through all 5 levels: geometries/textures stay flat.
+- **Levels**: Canyon Run, Pine Valley, Frostbite Ridge, Lava Quarry, Coastal Cliffs (`environment/tracks.ts`).
+  Same features as Canyon Run; same physics everywhere (no grip differences, by decision).
+- **Stars & gates** (`PROGRESSION` in gameConfig): finish / target time / target score. Gates 0, 2, 4, 6, 8.
+  The plan said 9 for level 5; changed to 8 so two stars per level (no flips needed) always unlock the next.
+  Targets set from the sim pilots: time ≈ plain-pilot time × ~1.2, score ≈ flip-pilot score × ~0.8.
+- **Progress** (`gameplay/Progress.ts`): one key `srx.progress.v1`, stars kept once earned, survives corrupt
+  data, migrates the old `srx.best.Canyon Run` / `srx.bestScore.Canyon Run` keys (then removes them).
+- **Screens**: title → level select (cards with stars, bests, "★ N needed") → intro (targets) → ride. HUD shows
+  the time target under the timer (struck through once missed) and the score target by the score (lights
+  up when reached). Finish: stars (new ones glow), NEXT LEVEL / RIDE AGAIN / LEVEL SELECT. Pause: LEVEL SELECT.
+  HUD hides behind the crash/finish panels (it covered them on phones).
+- **Tests**: 41 checks. New: every level finished by the plain pilot (no flips) within the time target; the
+  score target needs flips and the flip pilot reaches it; gates passable on 2 stars/level; progress rules.
+- Browser: desktop flow (title → select → intro → ride → finish → next → pause → select) and touch at
+  740×360 / 844×390. Draw calls 243–245 on every level (≤ Canyon Run); triangles ≤ Canyon Run.
+
+Not verified / limitations:
+- Targets are tuned on automatic riders; real players may find them easier/harder — tune in `PROGRESSION`.
+- Phones get 60 % of scenery props (`RENDER.mobilePropScale`); real-phone FPS still unverified.
+- No art assets yet; landscapes are procedural. No per-surface grip.
+
 ## Next steps
-User play-test of Phase 2 (desktop + real phone, with sound), tuning from feedback, then Phase 3 per the brief.
+User play-test of Phase 3 (all five levels, desktop + phone), tune targets from feedback, then Phase 4.
+Phase 2's sound and phone play-test are still outstanding too.

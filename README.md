@@ -2,8 +2,9 @@
 
 A browser-based 3D motorcycle stunt game built with **Three.js**, **Rapier**, **TypeScript** and **Vite**.
 
-> **Status: Phase 2 – Stunts & game feel.** One playable level (*Canyon Run*, desert canyon) with
-> real suspension physics, ramps, gaps, jumps, air control, crashes, checkpoints and restart, plus
+> **Status: Phase 3 – Levels & progression.** Five levels across five landscapes (desert canyon, pine
+> forest, snowy ridge, lava quarry, sea cliffs), each with 3 stars to earn and star gates to unlock the next.
+> Real suspension physics, ramps, gaps, jumps, air control, crashes and checkpoints, plus
 > **"Every trick is fuel"**: flips, wheelies and clean landings fill a **Flow** meter that powers **nitro**
 > and a score multiplier. Landing grades, particles, camera stunt moves, slow motion and synthesised sound.
 
@@ -15,6 +16,21 @@ A browser-based 3D motorcycle stunt game built with **Three.js**, **Rapier**, **
 - **Flow** fills from tricks. Hold **nitro** to burn it for speed. Every 2 clean landings in a row raise the
   **multiplier** (up to ×4). A sketchy landing drains Flow and resets the multiplier; a crash wipes both.
 - Best time stays the main record; your best score is saved alongside it.
+
+## Levels and stars
+
+| # | Level | Landscape | Teaches | Unlock |
+|---|---|---|---|---|
+| 1 | Canyon Run | desert canyon | the basics | open |
+| 2 | Pine Valley | pine forest, creek | wheelies, rollers | 2 ★ |
+| 3 | Frostbite Ridge | snow, crevasses | step-downs, downhill landings | 4 ★ |
+| 4 | Lava Quarry | volcanic, lava | big air, flips | 6 ★ |
+| 5 | Coastal Cliffs | sea cliffs | everything, longest gap | 8 ★ |
+
+Each level has three stars: **finish**, **beat the target time**, and **reach the target score**. Stars are
+kept once earned. The finish and time stars never need flips, so two stars per level unlock everything;
+the score star is where flips and nitro come in. Targets and gates are in `PROGRESSION` in
+`src/config/gameConfig.ts`. Progress is saved in the browser (`srx.progress.v1`).
 
 ## Run it
 
@@ -99,17 +115,24 @@ src/
   motorcycle/Rider.ts         procedural rider with 2-bone IK and lean poses
   motorcycle/RiderRagdoll.ts  thrown-rider rigid body
   motorcycle/parts.ts         modelling helpers (tubes, rounded boxes, IK)
+  config/themes.ts            landscapes as data: sky, light, fog, terrain shape, colours, props, gap fill
   environment/TrackLayout.ts  pure-data level description + builder (Canyon Run)
+  environment/tracks.ts       levels 2–5
   environment/Track.ts        road / ramp / cliff meshes
-  environment/Terrain.ts      canyon height field + terrain mesh (sand/rock shader blend)
-  environment/Props.ts        instanced rocks, cacti, shrubs, tyre stacks, gates, flags
+  environment/Terrain.ts      height field per landscape + terrain mesh (ground/rock shader blend)
+  environment/GapFill.ts      water / lava / sea under the gaps
+  environment/Props.ts        instanced scenery per landscape, tyre stacks, gates, flags
   environment/textures.ts     procedural canvas textures + normal maps
   camera/FollowCamera.ts      chase camera (speed pull-back, FOV, air lift, shake)
-  gameplay/LevelManager.ts    timer, checkpoints, finish, best time
+  gameplay/Levels.ts          level list (order, names, landscapes, tracks)
+  gameplay/Progress.ts        stars, bests, unlocks, saved progress
+  gameplay/LevelManager.ts    timer, checkpoints, finish
   input/InputManager.ts       keyboard + pointer input, rebindable
-  ui/                         HUD, screens (title/pause/crash/finish), touch pads
+  ui/                         HUD, screens (title/level select/intro/pause/crash/finish), touch pads
   styles/main.css
-tests/physicsSim.ts           headless physics test suite
+tests/physicsSim.ts           headless test suite (physics, stunts, every level, progress)
+tests/pilots.ts               automatic riders used by the tests (plain and flipping)
+tests/levelReport.ts          prints each level's pilot times/scores (to set star targets)
 ```
 
 Physics and level data have no dependency on Three.js scene objects. `tests/physicsSim.ts` runs the real
@@ -126,6 +149,6 @@ swapped for GLB/GLTF assets in Phase 3.
 
 - Single 2.5D riding line, so there's no left/right steering (the control scheme has none). "Balance" means pitch control.
 - Sound is simple synthesis (no recorded samples).
-- Still one level. The score multiplier is generous (any clean jump counts); tuning lives in `src/config/gameConfig.ts`.
+- Landscapes only change the look; grip and physics are the same everywhere. The score multiplier is generous (any clean jump counts); tuning lives in `src/config/gameConfig.ts`.
 - The thrown rider is a single tumbling body, not a jointed ragdoll.
 - Bundle is ~5 MB (1.8 MB gzipped), mostly Rapier's inlined WASM. Phase 6 will split it and lazy-load.

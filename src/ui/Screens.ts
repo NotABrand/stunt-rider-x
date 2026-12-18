@@ -1,7 +1,7 @@
 import { formatTime } from './GameHUD';
 
 /**
- * Full-screen overlays: title, pause, crash and level-complete.
+ * Full-screen overlays: title, level select, level intro, pause, crash and level-complete.
  * Every button here is wired to a real action via the callbacks.
  */
 export interface ScreenCallbacks {
@@ -9,6 +9,36 @@ export interface ScreenCallbacks {
   onResume(): void;
   onRestart(): void;
   onCheckpoint(): void;
+  onPickLevel(id: string): void;
+  onRide(): void;
+  onBack(): void;
+  onLevelSelect(): void;
+  onNext(): void;
+}
+
+export type Stars = [boolean, boolean, boolean];
+
+export interface LevelCard {
+  id: string;
+  index: number;
+  name: string;
+  blurb: string;
+  color: string;
+  stars: Stars;
+  bestTime: number | null;
+  bestScore: number | null;
+  unlocked: boolean;
+  /** Total stars needed to unlock (shown on locked cards). */
+  needed: number;
+}
+
+export interface IntroInfo {
+  index: number;
+  name: string;
+  blurb: string;
+  targetTime: number;
+  targetScore: number;
+  stars: Stars;
 }
 
 export interface FinishStats {
@@ -21,9 +51,22 @@ export interface FinishStats {
   tricks: number;
   perfect: number;
   crashes: number;
+  levelName: string;
+  stars: Stars;
+  newStars: Stars;
+  targetTime: number;
+  targetScore: number;
+  /** The next level, if any, and whether it's open. */
+  next: { name: string; unlocked: boolean; needed: number; have: number } | null;
+  /** Names of levels this run unlocked. */
+  unlocked: string[];
 }
 
-type ScreenId = 'title' | 'pause' | 'crash' | 'finish' | 'loading' | 'error' | null;
+export type ScreenId = 'title' | 'levels' | 'intro' | 'pause' | 'crash' | 'finish' | 'loading' | 'error' | null;
+
+const STAR = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.9 6.1 6.6.8-4.9 4.6 1.3 6.6L12 17.3l-5.9 3.3 1.3-6.6L2.5 9.4l6.6-.8z"/></svg>';
+const starRow = (s: Stars, cls = '') => `<span class="stars ${cls}">${s.map((on) => `<i class="star${on ? ' on' : ''}">${STAR}</i>`).join('')}</span>`;
+const esc = (t: string) => t.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 
 export class Screens {
   private readonly root: HTMLElement;
@@ -62,10 +105,29 @@ export class Screens {
       'title',
       `<div class="panel title-panel">
         <div class="logo">STUNT RIDER <em>X</em></div>
-        <div class="tagline">Desert Canyon · Level 1</div>
+        <div class="tagline">5 landscapes · 15 stars</div>
         ${controls}
         <p class="muted tip"><b>Every trick is fuel.</b> Flips, wheelies and clean landings fill <b class="flow-word">FLOW</b> — burn it on <b class="nitro-word">NITRO</b>.<br>Land matching the slope for a PERFECT. A crash wipes your Flow.</p>
-        <button class="btn primary" data-act="start">RIDE <span class="key-hint">${isTouch ? '' : 'Enter'}</span></button>
+        <button class="btn primary" data-act="start">PLAY <span class="key-hint">${isTouch ? '' : 'Enter'}</span></button>
+      </div>`,
+    );
+    this.add(
+      'levels',
+      `<div class="panel levels-panel">
+        <div class="levels-head"><h2>SELECT LEVEL</h2><span class="levels-total"></span></div>
+        <div class="level-grid"></div>
+        <button class="btn small" data-act="back">BACK <span class="key-hint">${isTouch ? '' : 'Esc'}</span></button>
+      </div>`,
+    );
+    this.add(
+      'intro',
+      `<div class="panel center intro">
+        <div class="finish-kicker intro-kicker"></div>
+        <h2 class="intro-name"></h2>
+        <p class="muted intro-blurb"></p>
+        <ul class="goals"></ul>
+        <button class="btn primary" data-act="ride">RIDE <span class="key-hint">${isTouch ? '' : 'Enter'}</span></button>
+        <button class="btn small" data-act="back">BACK</button>
       </div>`,
     );
     this.add(
@@ -74,6 +136,7 @@ export class Screens {
         <h2>PAUSED</h2>
         <button class="btn primary" data-act="resume">RESUME</button>
         <button class="btn" data-act="restart">RESTART LEVEL</button>
+        <button class="btn" data-act="levelselect">LEVEL SELECT</button>
       </div>`,
     );
     this.add(
@@ -89,7 +152,9 @@ export class Screens {
       'finish',
       `<div class="panel center finish">
         <div class="finish-kicker">LEVEL COMPLETE</div>
-        <h2>CANYON RUN</h2>
+        <h2 class="finish-name"></h2>
+        <div class="finish-stars"></div>
+        <ul class="goals finish-goals"></ul>
         <div class="finish-new"></div>
         <div class="stats">
           <div><span class="hud-label">TIME</span><b class="stat-time mono"></b></div>
@@ -99,7 +164,12 @@ export class Screens {
           <div><span class="hud-label">TRICKS</span><b class="stat-tricks mono"></b></div>
           <div><span class="hud-label">CRASHES</span><b class="stat-crashes mono"></b></div>
         </div>
-        <button class="btn primary" data-act="restart">RIDE AGAIN <span class="key-hint">R</span></button>
+        <p class="finish-lock muted"></p>
+        <div class="btn-row">
+          <button class="btn primary" data-act="next">NEXT LEVEL <span class="key-hint">${isTouch ? '' : 'Enter'}</span></button>
+          <button class="btn" data-act="restart">RIDE AGAIN <span class="key-hint">${isTouch ? '' : 'R'}</span></button>
+          <button class="btn" data-act="levelselect">LEVEL SELECT</button>
+        </div>
       </div>`,
     );
 
@@ -111,6 +181,11 @@ export class Screens {
       else if (act === 'resume') cb.onResume();
       else if (act === 'restart') cb.onRestart();
       else if (act === 'checkpoint') cb.onCheckpoint();
+      else if (act === 'pick') cb.onPickLevel(btn.dataset.id!);
+      else if (act === 'ride') cb.onRide();
+      else if (act === 'back') cb.onBack();
+      else if (act === 'levelselect') cb.onLevelSelect();
+      else if (act === 'next') cb.onNext();
     });
   }
 
@@ -133,9 +208,48 @@ export class Screens {
     (el.querySelector('[data-act="checkpoint"]') as HTMLElement).style.display = hasCheckpoint ? '' : 'none';
   }
 
+  setLevels(cards: LevelCard[], totalStars: number, maxStars: number) {
+    const el = this.screens.get('levels')!;
+    (el.querySelector('.levels-total') as HTMLElement).innerHTML = `${starRow([true, false, false], 'one')} ${totalStars} / ${maxStars}`;
+    (el.querySelector('.level-grid') as HTMLElement).innerHTML = cards
+      .map((c) => {
+        const best = c.bestTime !== null ? `<span>${formatTime(c.bestTime)}</span><span>${(c.bestScore ?? 0).toLocaleString('en-US')} pts</span>` : '<span>Not finished yet</span>';
+        const body = c.unlocked
+          ? `${starRow(c.stars)}<div class="card-best mono">${best}</div>`
+          : `<div class="card-lock">${STAR}<b>${c.needed}</b> needed</div>`;
+        return `<button class="level-card${c.unlocked ? '' : ' locked'}" style="--card:${c.color}" ${c.unlocked ? `data-act="pick" data-id="${c.id}"` : 'disabled'} aria-label="Level ${c.index}: ${esc(c.name)}${c.unlocked ? '' : ' (locked)'}">
+          <span class="card-num">${c.index}</span>
+          <span class="card-name">${esc(c.name)}</span>
+          ${body}
+        </button>`;
+      })
+      .join('');
+  }
+
+  setIntro(i: IntroInfo) {
+    const el = this.screens.get('intro')!;
+    (el.querySelector('.intro-kicker') as HTMLElement).textContent = `LEVEL ${i.index}`;
+    (el.querySelector('.intro-name') as HTMLElement).textContent = i.name.toUpperCase();
+    (el.querySelector('.intro-blurb') as HTMLElement).textContent = i.blurb;
+    (el.querySelector('.goals') as HTMLElement).innerHTML = goals(i.stars, i.targetTime, i.targetScore);
+  }
+
   setFinish(r: FinishStats) {
     const el = this.screens.get('finish')!;
     const set = (sel: string, v: string) => ((el.querySelector(sel) as HTMLElement).textContent = v);
+    set('.finish-name', r.levelName.toUpperCase());
+    (el.querySelector('.finish-stars') as HTMLElement).innerHTML = `<span class="stars big">${r.stars
+      .map((on, k) => `<i class="star${on ? ' on' : ''}${r.newStars[k] ? ' new' : ''}" style="--d:${k * 0.18}s">${STAR}</i>`)
+      .join('')}</span>`;
+    (el.querySelector('.finish-goals') as HTMLElement).innerHTML = goals(r.stars, r.targetTime, r.targetScore);
+    const next = el.querySelector('[data-act="next"]') as HTMLElement;
+    next.style.display = r.next?.unlocked ? '' : 'none';
+    (el.querySelector('[data-act="restart"]') as HTMLElement).classList.toggle('primary', !r.next?.unlocked);
+    let lock = '';
+    if (r.unlocked.length) lock = `Unlocked: ${r.unlocked.join(', ')}!`;
+    else if (r.next && !r.next.unlocked) lock = `${r.next.name} needs ${r.next.needed} stars — you have ${r.next.have}.`;
+    else if (!r.next) lock = 'That was the last level. Go back for any stars you missed.';
+    set('.finish-lock', lock);
     set('.stat-time', formatTime(r.time));
     set('.stat-best', formatTime(r.bestTime));
     set('.stat-score', r.score.toLocaleString('en-US'));
@@ -154,4 +268,9 @@ export class Screens {
     (this.screens.get('error')!.querySelector('.error-text') as HTMLElement).textContent = msg;
     this.show('error');
   }
+}
+
+function goals(stars: Stars, targetTime: number, targetScore: number) {
+  const row = (on: boolean, text: string) => `<li class="${on ? 'done' : ''}"><i class="star${on ? ' on' : ''}">${STAR}</i>${text}</li>`;
+  return [row(stars[0], 'Finish the level'), row(stars[1], `Finish under <b class="mono">${formatTime(targetTime)}</b>`), row(stars[2], `Score <b class="mono">${targetScore.toLocaleString('en-US')}</b>`)].join('');
 }

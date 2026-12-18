@@ -3,6 +3,7 @@ import { FEEL, FX, RENDER, STUNTS, TRACK } from '../config/gameConfig';
 import { THEMES, type Theme } from '../config/themes';
 import { GapFill } from '../environment/GapFill';
 import { LEVELS, levelById, type LevelDef, type LevelId } from '../gameplay/Levels';
+import { Progress, targetsFor } from '../gameplay/Progress';
 import { AudioManager } from '../audio/AudioManager';
 import { Effects } from '../effects/Particles';
 import { FlowMeter } from '../gameplay/FlowMeter';
@@ -70,6 +71,9 @@ export class Game {
   private slowmoScale = 1;
   /** Tricks lost in the crash this step (for the crash message). */
   private lostTricks: TrickPart[] | null = null;
+  readonly progress = new Progress();
+  /** Level chosen on the level select (shown on the intro screen). */
+  private selected: LevelId = 'canyon';
 
   private readonly renderPose: BikePose = { x: 0, y: 0, angle: 0 };
   private crashTimer = 0;
@@ -88,6 +92,11 @@ export class Game {
       onResume: () => this.setPaused(false),
       onRestart: () => this.restart(),
       onCheckpoint: () => this.respawnAtCheckpoint(),
+      onPickLevel: (id) => this.pickLevel(id as LevelId),
+      onRide: () => void this.loadLevel(this.selected),
+      onBack: () => this.back(),
+      onLevelSelect: () => this.showLevels(),
+      onNext: () => this.nextLevel(),
     });
     this.screens.show('loading');
     await nextFrame();
@@ -202,6 +211,8 @@ export class Game {
     this.scene.scene.add(this.track.group, this.props.group, this.gapFill.group);
     this.camera.groundAt = (x, z) => field.height(x, z);
     this.hud.setLevel(def.name, def.index);
+    const t = targetsFor(def.id);
+    this.hud.setTargets(t.targetTime, t.targetScore);
     this.fx.clear();
     this.resetBikeAt(this.layout.startX - 6);
   }
@@ -250,7 +261,65 @@ export class Game {
 
   private start() {
     if (this.state !== 'title') return;
-    this.restart();
+    this.showLevels();
+  }
+
+  /** Level select. Freezes the ride behind it (state 'title'). */
+  showLevels() {
+    this.state = 'title';
+    this.audio.setPaused(true);
+    this.hud.show(false);
+    this.touch.show(false);
+    const p = this.progress;
+    this.screens.setLevels(
+      LEVELS.map((l) => {
+        const r = p.record(l.id);
+        return {
+          id: l.id,
+          index: l.index,
+          name: l.name,
+          blurb: l.blurb,
+          color: THEMES[l.theme].cardColor,
+          stars: r.stars,
+          bestTime: r.bestTime,
+          bestScore: r.bestScore,
+          unlocked: p.isUnlocked(l.id),
+          needed: p.starsNeeded(l.id),
+        };
+      }),
+      p.totalStars,
+      LEVELS.length * 3,
+    );
+    this.screens.show('levels');
+  }
+
+  /** Intro card for a level: name, what it teaches, its three star goals. */
+  pickLevel(id: LevelId) {
+    const def = levelById(id);
+    if (!def || !this.progress.isUnlocked(id)) return;
+    this.selected = id;
+    const t = targetsFor(id);
+    this.screens.setIntro({ index: def.index, name: def.name, blurb: def.blurb, targetTime: t.targetTime, targetScore: t.targetScore, stars: this.progress.record(id).stars });
+    this.state = 'title';
+    this.hud.show(false);
+    this.touch.show(false);
+    this.screens.show('intro');
+  }
+
+  private nextLevel() {
+    const next = this.progress.next(this.levelDef.id);
+    if (next && this.progress.isUnlocked(next)) this.pickLevel(next);
+  }
+
+  private back() {
+    if (this.screens.current === 'intro') this.showLevels();
+    else if (this.screens.current === 'levels') this.screens.show('title');
+  }
+
+  /** Level select opens on the first unlocked level still missing a star (else the last one). */
+  private suggestedLevel(): LevelId {
+    const open = LEVELS.filter((l) => this.progress.isUnlocked(l.id));
+    return (open.find((l) => this.progress.starCount(l.id) < 3) ?? open[open.length - 1]).id;
   }
 
   restart() {
@@ -276,6 +345,7 @@ export class Game {
     this.audio.setPaused(false);
     this.state = 'playing';
     this.screens.show(null);
+    this.hud.show(true);
     this.touch.show(true);
     this.input.flush();
   }
@@ -433,18 +503,28 @@ export class Game {
     this.finishTimer = 1.5;
     this.touch.show(false);
     this.hud.flash('FINISH!', 1.5);
-    const bestTime = this.level.commitBest();
-    const bestScore = this.level.commitBestScore(this.flow.score);
+    const id = this.levelDef.id;
+    const out = this.progress.finish(id, this.level.time, this.flow.score);
+    const t = targetsFor(id);
+    const nextId = this.progress.next(id);
+    const nextDef = nextId ? levelById(nextId)! : null;
     this.screens.setFinish({
       time: this.level.time,
-      bestTime: bestTime.best,
-      newBestTime: bestTime.isNew,
+      bestTime: out.record.bestTime ?? this.level.time,
+      newBestTime: out.newBestTime,
       score: this.flow.score,
-      bestScore: bestScore.best,
-      newBestScore: bestScore.isNew,
+      bestScore: out.record.bestScore ?? this.flow.score,
+      newBestScore: out.newBestScore,
       tricks: this.stunts.tricksLanded,
       perfect: this.stunts.perfectLandings,
       crashes: this.level.crashes,
+      levelName: this.levelDef.name,
+      stars: out.stars,
+      newStars: out.newStars,
+      targetTime: t.targetTime,
+      targetScore: t.targetScore,
+      next: nextDef ? { name: nextDef.name, unlocked: this.progress.isUnlocked(nextDef.id), needed: this.progress.starsNeeded(nextDef.id), have: this.progress.totalStars } : null,
+      unlocked: out.unlocked.map((u) => levelById(u)!.name),
     });
   }
 
@@ -460,15 +540,22 @@ export class Game {
 
     if (this.crashTimer > 0) {
       this.crashTimer -= dt;
-      if (this.crashTimer <= 0 && this.state === 'crashed') this.screens.show('crash');
+      if (this.crashTimer <= 0 && this.state === 'crashed') this.showOverlay('crash');
     }
     if (this.finishTimer > 0) {
       this.finishTimer -= dt;
-      if (this.finishTimer <= 0 && this.state === 'finished') this.screens.show('finish');
+      if (this.finishTimer <= 0 && this.state === 'finished') this.showOverlay('finish');
     }
 
     this.syncVisuals(alpha, dt);
     this.scene.render(this.camera.camera);
+  }
+
+  /** Crash / finish panels carry their own numbers: hide the HUD so it can't cover them (small screens). */
+  private showOverlay(id: 'crash' | 'finish') {
+    this.hud.clearTricks();
+    this.hud.show(false);
+    this.screens.show(id);
   }
 
   private handleMenuInput() {
@@ -476,13 +563,22 @@ export class Game {
     if (i.consume('pause')) {
       if (this.state === 'playing') this.setPaused(true);
       else if (this.state === 'paused') this.setPaused(false);
+      else if (this.state === 'title') this.back();
     }
     if (i.consume('restart') && this.state !== 'title') this.restart();
     if (i.consume('mute')) this.toggleMute();
     if (i.consume('confirm')) {
-      if (this.state === 'title') this.start();
-      else if (this.state === 'crashed' && this.screens.current === 'crash') this.respawnAtCheckpoint();
-      else if (this.state === 'finished' && this.screens.current === 'finish') this.restart();
+      const cur = this.screens.current;
+      if (this.state === 'title') {
+        if (cur === 'title') this.start();
+        else if (cur === 'levels') this.pickLevel(this.suggestedLevel());
+        else if (cur === 'intro') void this.loadLevel(this.selected);
+      } else if (this.state === 'crashed' && cur === 'crash') this.respawnAtCheckpoint();
+      else if (this.state === 'finished' && cur === 'finish') {
+        const next = this.progress.next(this.levelDef.id);
+        if (next && this.progress.isUnlocked(next)) this.pickLevel(next);
+        else this.restart();
+      }
       else if (this.state === 'paused') this.setPaused(false);
     }
   }
@@ -552,6 +648,7 @@ export class Game {
       this.hud.update(speedKmh, this.level.remaining(b.pose.x), this.level.progress(b.pose.x), this.level.time, vdt);
       const f = this.flow;
       this.hud.updateFlow(f.fraction, f.multiplier, f.score, f.ready, f.boosting, this.state === 'playing' ? this.stunts.live : '');
+      this.hud.updateTargets(this.level.time, f.score);
       if (this.touch.isVisible) this.touch.setNitro(f.fraction, f.ready, f.boosting);
     }
   }
