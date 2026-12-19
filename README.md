@@ -12,6 +12,12 @@ A browser-based 3D motorcycle stunt game built with **Three.js**, **Rapier**, **
 ## How scoring works
 
 - **Tricks:** backflip, front flip (multi-flips stack), AIR, BIG AIR, WHEELIE, STOPPIE.
+- **Body tricks:** in the air, hold **JUMP** (Space). Your lean when you press picks it: none = NO-HANDER,
+  back = SUPERMAN, forward = HEEL CLICKER. The longer you hold, the more it scores, but let go in time: land
+  before the rider is back on the bike and you bail. Combine with a flip for a "SUPERMAN BACKFLIP".
+- **Combos:** link real tricks (flips, body tricks, wheelies, stoppies) within 1.5 s of each other (the timer waits
+  while you're in the air or holding a wheelie). When the chain ends you get +25% of its points per extra link.
+  A sketchy landing or a crash ends it with no bonus.
 - **Landing grade** (bike angle vs the slope you land on): PERFECT ×1.5, GOOD ×1, SKETCHY ×0.5.
   Air tricks only count once you've ridden away from the landing; crash and they're lost.
 - **Flow** fills from tricks. Hold **nitro** to burn it for speed. Every 2 clean landings in a row raise the

@@ -150,6 +150,29 @@ Not verified / limitations:
 - Links only work for friends once the game is hosted online (not set up yet). Native share sheet untested on a real
   phone. Ghost times are trusted (no server). Ghosts are visual only (no collisions, by design).
 
+## Body tricks + combos (built 2026-12-19, branch `stunts` off `develop`, awaiting user play-test)
+User asked for more stunts; picked "body tricks + combos" from the suggestions, approved the plan with defaults.
+- **Body tricks**: hold JUMP in the air (a fresh press; on the ground it's still a hop). Lean at the press picks:
+  none → NO-HANDER (arms out), back → SUPERMAN (stretched out behind the bike), forward → HEEL CLICKER (feet over
+  the bars). Points = base + per second held fully out (`STUNTS.body`). Live "SUPERMAN 0.8 s" on the HUD. Air spin
+  is halved while the rider is off; one body trick + a flip is one name ("SUPERMAN BACKFLIP").
+- **Bail**: touch down while the rider is more than 35% out → crash (reason `bail`, own message), the jump's tricks
+  lost. Rider takes 0.25 s to climb back on, so a trick needs ~0.55 s of air minimum (Canyon's first hop is too short).
+- **Combos** (`gameplay/Combo.ts`): each real trick (flip, body trick, wheelie, stoppie) adds a link and opens a 1.5 s
+  window, frozen while in the air / balancing / settling a landing. Plain AIR keeps a chain alive but doesn't link
+  (first version linked every jump, so a no-trick rider chained whole levels). Bonus +25% of the chain's points per
+  link after the first (max +150%), paid when the window runs out or at the finish; HUD "COMBO ×3 4,493" with a
+  draining bar (on touch it sits on the right, clear of the bike). Sketchy landing or crash ends it unpaid.
+- **Balance**: first points made held body tricks worth ~2× a backflip; cut to no-hander 100+150/s, superman
+  150+200/s, heel clicker 200+250/s. Score targets raised to ~65% of the best trick pilot: canyon 14 000, forest
+  24 000, snow 14 000, volcano 10 500, coast 12 000 (time targets unchanged; plain riders still can't reach them).
+- **Ghosts**: codec v2 stores the trick pose per frame, so friends see your superman; v1 links/saved ghosts still play.
+- **Tests**: 51 checks (5 new) + a trick pilot (`makeTrickPilot`). Browser: all three poses, bail message, combo
+  payout, ghost doing a no-hander, phone layout (title help fits after shortening the tip).
+
+Not verified: real-time feel (the pane ran slowly, so runs were stepped by script), real phone, sound for combos
+(reuses the multiplier-up chime).
+
 ## Next steps
-User play-test of Phases 2–4 (desktop + a real phone). Decide hosting so ghost links can be shared.
+User play-test of Phases 2–4 and body tricks (desktop + a real phone). Decide hosting so ghost links can be shared.
 Then Phase 5 ("Canyon of the Day"), or replays/crash-cam from the ghost recording.

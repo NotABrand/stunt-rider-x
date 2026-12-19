@@ -334,3 +334,22 @@ kbd { display: inline-block; min-width: 26px; padding: 3px 7px; margin-left: 4px
   .share-status { min-height: 0; margin-bottom: 6px; }
   .share-note { margin-top: 6px; }
 }
+
+/* Combo counter (under the live trick readout) */
+.hud-combo { position: absolute; top: 140px; left: 50%; transform: translateX(-50%) scale(.9); display: grid; grid-template-columns: auto auto; gap: 2px 10px;
+  align-items: baseline; opacity: 0; transition: opacity .2s, transform .2s; pointer-events: none; text-shadow: 0 1px 6px rgba(0,0,0,.7); }
+.hud-combo.show { opacity: 1; transform: translateX(-50%) scale(1); }
+.combo-n { font: 900 15px var(--display); font-style: italic; letter-spacing: 1.5px; color: #ffe27a; }
+.combo-pts { font-size: 14px; font-weight: 800; color: #fff; }
+.combo-bar { grid-column: 1 / -1; height: 3px; border-radius: 2px; background: rgba(255,255,255,.18); overflow: hidden; }
+.combo-fill { height: 100%; background: #ffe27a; transform-origin: left; }
+.trick-combo .trick-title { color: #ffe27a; text-shadow: 0 3px 18px rgba(255, 200, 40, .7), 0 2px 0 rgba(0,0,0,.4); }
+.trick-combo .trick-detail { color: #fff3c4; }
+@media (pointer: coarse) {
+  /* Off the bike (the touch camera lifts it into the middle): right side, between pause and NITRO. */
+  .hud-combo { top: calc(max(16px, env(safe-area-inset-top)) + 62px); left: auto; right: max(16px, env(safe-area-inset-right));
+    transform: scale(.9); transform-origin: right top; justify-items: end; }
+  .hud-combo.show { transform: none; }
+  .combo-n { font-size: 13px; } .combo-pts { font-size: 12px; }
+}
+.combo-word { color: #ffe27a; }

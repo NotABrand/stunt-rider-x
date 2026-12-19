@@ -3,8 +3,10 @@
  * FlowMeter stepping as Game.fixedUpdate, so they prove levels are finishable and star targets reachable.
  *  - plainPilot: full gas, levels the bike to the landing slope in the air. No flips, no nitro.
  *  - flipPilot:  predicts each jump's air time; backflips when there's room, then levels out.
+ *  - trickPilot: flip pilot that also does a body trick (hold JUMP) on jumps with room for one.
  */
-import { BIKE, PHYSICS, TRACK } from '../src/config/gameConfig';
+import { BIKE, PHYSICS, STUNTS, TRACK } from '../src/config/gameConfig';
+import { Combo } from '../src/gameplay/Combo';
 import { surfaceAt, type TrackLayout } from '../src/environment/TrackLayout';
 import { FlowMeter } from '../src/gameplay/FlowMeter';
 import { StuntTracker, type TrickResult } from '../src/gameplay/StuntTracker';
@@ -48,7 +50,7 @@ export function predictAirTime(layout: TrackLayout, b: MotorcyclePhysics): numbe
   return 4;
 }
 
-export type Pilot = (b: MotorcyclePhysics, layout: TrackLayout) => BikeControls & { nitro?: boolean };
+export type Pilot = (b: MotorcyclePhysics, layout: TrackLayout) => BikeControls & { nitro?: boolean; trick?: boolean; lean?: number };
 
 export const plainPilot: Pilot = (b, layout) => (b.airborne ? { ...idle, throttle: 0.6, pitch: levelToLanding(layout, b) } : { ...idle, throttle: 1 });
 
@@ -80,6 +82,60 @@ export function makeFlipPilot(): Pilot {
   };
 }
 
+/** Time a body trick needs from the press until the rider is safely back on (plus a margin). */
+const TRICK_AIR = STUNTS.bodyOutTime + STUNTS.bodyMinHold + STUNTS.bodyReturnTime * (1 - STUNTS.bailAmount) + 0.2;
+
+/**
+ * Flip pilot plus body tricks: on takeoff it flips if the jump is long enough; afterwards (or on a
+ * jump too short to flip) it holds a body trick while there's time left to get back on and level out.
+ * `kind` picks the trick by the lean at the press (0 = no-hander, +1 = superman, -1 = heel clicker).
+ */
+export function makeTrickPilot(kind = 0, flips = true): Pilot {
+  let wasOff = false;
+  let flipping = false;
+  let rotated = 0;
+  let prevA = 0;
+  let landAt = 0;
+  let t = 0;
+  let holding = false;
+  let done = false;
+  const dt = PHYSICS.timestep;
+  return (b, layout) => {
+    const off = !b.rear.grounded && !b.front.grounded;
+    if (off && !wasOff) {
+      const air = predictAirTime(layout, b);
+      flipping = flips && air >= FLIP_AIR;
+      landAt = air;
+      t = 0;
+      rotated = 0;
+      prevA = b.pose.angle;
+      holding = false;
+      done = b.velocity.x < 8; // bounced off something: not a jump to show off on
+    }
+    wasOff = off;
+    if (!off) {
+      flipping = holding = false;
+      return { ...idle, throttle: 1 };
+    }
+    t += dt;
+    rotated += angleDiff(b.pose.angle, prevA);
+    prevA = b.pose.angle;
+    if (flipping && rotated < Math.PI * 2 - 1.1) return { ...idle, pitch: 1 };
+    flipping = false;
+    const left = landAt - t;
+    const level = levelToLanding(layout, b, 3);
+    if (!done && b.airborne && !holding && b.velocity.x > 8 && left > TRICK_AIR + 0.1) {
+      holding = true;
+      return { ...idle, throttle: 0.6, pitch: level, trick: true, lean: kind };
+    }
+    if (holding && left <= TRICK_AIR - STUNTS.bodyOutTime - STUNTS.bodyMinHold + 0.05) {
+      holding = false;
+      done = true;
+    }
+    return { ...idle, throttle: 0.6, pitch: level, trick: holding };
+  };
+}
+
 export interface RunResult {
   finished: boolean;
   time: number;
@@ -89,6 +145,8 @@ export interface RunResult {
   tricks: TrickResult[];
   maxAir: number;
   flow: FlowMeter;
+  /** Combo chains paid out (links, bonus). */
+  combos: { links: number; bonus: number }[];
 }
 
 /** Ride a level until the finish, a crash or the time limit. */
@@ -96,6 +154,14 @@ export function rideLevel(layout: TrackLayout, pilot: Pilot, limit = 150): RunRe
   const ctx = setupLevel(layout);
   const tracker = new StuntTracker();
   const flow = new FlowMeter();
+  const combo = new Combo();
+  const combos: RunResult['combos'] = [];
+  const pay = (r: { links: number; bonus: number } | null) => {
+    if (r && r.links >= 2) {
+      flow.addBonus(r.bonus);
+      combos.push({ links: r.links, bonus: r.bonus });
+    }
+  };
   tracker.clearCurrent(ctx.bike.pose.angle);
   const tricks: TrickResult[] = [];
   let maxAir = 0;
@@ -104,21 +170,29 @@ export function rideLevel(layout: TrackLayout, pilot: Pilot, limit = 150): RunRe
   for (let i = 0; i < steps; i++) {
     const c = pilot(ctx.bike, layout);
     const boost = flow.step(dt, !!c.nitro);
-    const pre = ctx.bike.step({ ...c, boost });
+    const pre = ctx.bike.step({ ...c, boost, airControl: tracker.airControl });
     ctx.physics.step();
     const post = ctx.bike.postStep();
-    const res = tracker.step(ctx.bike, { ...pre, ...post }, dt);
+    // Same as Game.updateStunts: body-trick input, bail → crash, combo chain.
+    const res = tracker.step(ctx.bike, { ...pre, ...post }, dt, { trickHeld: !!c.trick, lean: c.lean ?? c.pitch });
     for (const t of res.banked) {
       tricks.push(t);
-      flow.addTrick(t);
+      const s = flow.addTrick(t);
+      if (t.grade === 'sketchy') combo.break();
+      else combo.add(s.points, t.links);
     }
-    if (res.sketchy) flow.sketchy();
+    if (res.sketchy) {
+      combo.break();
+      flow.sketchy();
+    }
+    if (res.bail) ctx.bike.crash('bail');
+    else pay(combo.step(dt, tracker.busy));
     maxAir = Math.max(maxAir, ctx.bike.airTime);
     if (ctx.bike.pose.x >= layout.finishX) {
-      // Let a pending landing settle into the score, as it would in game before the finish screen.
-      return { finished: true, time: i * dt, crashed: null, x: ctx.bike.pose.x, score: flow.score, tricks, maxAir, flow };
+      pay(combo.cashOut()); // the game pays an open combo at the finish line
+      return { finished: true, time: i * dt, crashed: null, x: ctx.bike.pose.x, score: flow.score, tricks, maxAir, flow, combos };
     }
-    if (ctx.bike.crashed) return { finished: false, time: i * dt, crashed: ctx.bike.crashed, x: ctx.bike.pose.x, score: flow.score, tricks, maxAir, flow };
+    if (ctx.bike.crashed) return { finished: false, time: i * dt, crashed: ctx.bike.crashed, x: ctx.bike.pose.x, score: flow.score, tricks, maxAir, flow, combos };
   }
-  return { finished: false, time: limit, crashed: null, x: ctx.bike.pose.x, score: flow.score, tricks, maxAir, flow };
+  return { finished: false, time: limit, crashed: null, x: ctx.bike.pose.x, score: flow.score, tricks, maxAir, flow, combos };
 }

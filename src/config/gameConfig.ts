@@ -160,6 +160,37 @@ export const STUNTS = {
   gradeFactor: { perfect: 1.5, good: 1, sketchy: 0.5 },
   /** A landing is only banked after surviving this long (a crash right after wipes it). */
   landingSettleTime: 0.3,
+  /**
+   * Body tricks: hold JUMP in the air. Lean at the press picks the trick (none / back / forward).
+   * Points = base + perSecond × time held fully out. Land before the rider is back on → bail (crash).
+   */
+  body: {
+    nohander: { name: 'NO-HANDER', base: 100, perSecond: 150 },
+    superman: { name: 'SUPERMAN', base: 150, perSecond: 200 },
+    heelclicker: { name: 'HEEL CLICKER', base: 200, perSecond: 250 },
+  },
+  /** Lean beyond this at the press picks SUPERMAN (back) / HEEL CLICKER (forward). */
+  bodyLeanPick: 0.3,
+  /** Seconds for the rider to get fully into the trick / back on the bike. */
+  bodyOutTime: 0.22,
+  bodyReturnTime: 0.25,
+  /** A body trick must be held fully out this long to score. */
+  bodyMinHold: 0.15,
+  /** Touching down while the rider is further out than this (0 = on the bike, 1 = full trick) is a bail. */
+  bailAmount: 0.35,
+  /** Air spin rate while fully in a body trick (fraction of normal). */
+  bodyAirControl: 0.5,
+};
+
+/** Combos: link tricks without a break; a bonus is paid when the chain ends. */
+export const COMBO = {
+  /** Seconds after a trick to start the next one (frozen while in the air or balancing). */
+  window: 1.5,
+  /** Bonus per link after the first, as a fraction of the chain's points. */
+  bonusPerLink: 0.25,
+  maxBonus: 1.5,
+  /** Flow gained per bonus point. */
+  flowPerPoint: 0.02,
 };
 
 /** Flow meter: filled by tricks, spent on nitro, multiplier from clean landings in a row. */
@@ -268,11 +299,11 @@ export const BIKE_MODEL = {
 
 export const PROGRESSION = {
   levels: {
-    canyon: { targetTime: 28.5, targetScore: 10000, starsToUnlock: 0 },
-    forest: { targetTime: 30, targetScore: 13500, starsToUnlock: 2 },
-    snow: { targetTime: 28, targetScore: 9500, starsToUnlock: 4 },
-    volcano: { targetTime: 29.5, targetScore: 9000, starsToUnlock: 6 },
-    coast: { targetTime: 29, targetScore: 8000, starsToUnlock: 8 },
+    canyon: { targetTime: 28.5, targetScore: 14000, starsToUnlock: 0 },
+    forest: { targetTime: 30, targetScore: 24000, starsToUnlock: 2 },
+    snow: { targetTime: 28, targetScore: 14000, starsToUnlock: 4 },
+    volcano: { targetTime: 29.5, targetScore: 10500, starsToUnlock: 6 },
+    coast: { targetTime: 29, targetScore: 12000, starsToUnlock: 8 },
   },
   storageKey: 'srx.progress.v1',
 };
@@ -284,8 +315,8 @@ export const PROGRESSION = {
 export const GHOST = {
   /** Pose samples per second of level time (must divide the 120 Hz physics rate). */
   sampleRate: 20,
-  /** Codec version written into every ghost; older/newer codes are rejected cleanly. */
-  version: 1,
+  /** Codec version written (2 = with body-trick poses); older versions still decode. */
+  version: 2,
   /** Longest run a ghost can hold (s). Longer runs are not recorded as ghosts. */
   maxSeconds: 240,
   /** Longest ghost code accepted from a link or paste (characters). */

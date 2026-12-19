@@ -86,7 +86,7 @@ export class GhostView {
     this.bike.update(this.state, p, step);
     const comp = (BIKE.rear.restLength - f.rear + (BIKE.front.restLength - f.front)) * 0.5;
     const airborne = f.rear >= BIKE.rear.restLength - 1e-3 && f.front >= BIKE.front.restLength - 1e-3;
-    this.rider.updateRiding(f.lean, Math.max(0, comp), airborne, step);
+    this.rider.updateRiding(f.lean, Math.max(0, comp), airborne, step, f.trick, f.trickAmount);
   }
 
   hide() {

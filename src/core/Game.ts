@@ -9,8 +9,9 @@ import { decodeGhost, encodeGhost, GhostError, GhostRecorder, GhostStore, GhostT
 import { GhostView } from '../motorcycle/GhostView';
 import { AudioManager } from '../audio/AudioManager';
 import { Effects } from '../effects/Particles';
+import { Combo, type ComboResult } from '../gameplay/Combo';
 import { FlowMeter } from '../gameplay/FlowMeter';
-import { StuntTracker, type TrickPart } from '../gameplay/StuntTracker';
+import { BODY_KINDS, StuntTracker, type TrickPart } from '../gameplay/StuntTracker';
 import { FollowCamera } from '../camera/FollowCamera';
 import { Props } from '../environment/Props';
 import { createTerrainMesh, TerrainField, type TerrainMesh } from '../environment/Terrain';
@@ -21,7 +22,7 @@ import { InputManager } from '../input/InputManager';
 import { Motorcycle } from '../motorcycle/Motorcycle';
 import { loadModelBike, type BikeView } from '../motorcycle/ModelBike';
 import { MotorcycleController } from '../motorcycle/MotorcycleController';
-import { MotorcyclePhysics, type BikeEvents, type BikePose } from '../motorcycle/MotorcyclePhysics';
+import { MotorcyclePhysics, type BikeEvents, type BikePose, type CrashReason } from '../motorcycle/MotorcyclePhysics';
 import { Rider } from '../motorcycle/Rider';
 import { RiderRagdoll } from '../motorcycle/RiderRagdoll';
 import { initRapier, PhysicsWorld } from '../physics/PhysicsWorld';
@@ -68,6 +69,7 @@ export class Game {
   private loop!: GameLoop;
   private stunts!: StuntTracker;
   private flow!: FlowMeter;
+  private readonly combo = new Combo();
   private fx!: Effects;
   private fxScale = 1;
   private audio!: AudioManager;
@@ -376,6 +378,7 @@ export class Game {
     this.level.reset();
     this.stunts.reset();
     this.flow.reset();
+    this.combo.reset();
     this.fx.clear();
     this.hud.clearTricks();
     this.audio.setPaused(false);
@@ -416,6 +419,7 @@ export class Game {
     this.controller.reset();
     this.crashTimer = this.finishTimer = 0;
     this.stunts.clearCurrent(this.bike.pose.angle);
+    this.combo.reset();
     this.flow.boosting = false;
     this.lostTricks = null;
     this.slowmoLeft = 0;
@@ -459,6 +463,7 @@ export class Game {
     // Flow is stepped at the physics rate so nitro use stays deterministic.
     controls.boost = playing ? this.flow.step(this.physicsDt, this.controller.nitroHeld) : 0;
     if (!playing) this.flow.boosting = false;
+    controls.airControl = playing ? this.stunts.airControl : 1;
     const pre = this.bike.step(controls);
     this.physics.step();
     const post = this.bike.postStep();
@@ -485,9 +490,12 @@ export class Game {
 
   /** Trick detection → Flow / score / HUD / sound. Runs once per physics step while playing. */
   private updateStunts(ev: BikeEvents) {
-    const res = this.stunts.step(this.bike, ev, this.physicsDt);
+    const ctl = this.controller;
+    const res = this.stunts.step(this.bike, ev, this.physicsDt, { trickHeld: ctl.trickHeld, lean: ctl.controls.pitch });
     for (const tr of res.banked) {
       const s = this.flow.addTrick(tr);
+      if (tr.grade === 'sketchy') this.endCombo(this.combo.break(), 'broken');
+      else this.combo.add(s.points, tr.links);
       const title = tr.parts.map((p) => p.name).join(' + ');
       const bits = [tr.grade ? tr.grade.toUpperCase() : '', `+${s.points.toLocaleString('en-US')}`];
       if (s.multiplier > 1) bits.push(`×${s.multiplier}`);
@@ -497,15 +505,34 @@ export class Game {
       this.audio.trick(tr.grade, s.multiplierUp);
     }
     if (res.sketchy) {
+      this.endCombo(this.combo.break(), 'broken');
       this.flow.sketchy();
       this.hud.trick('SKETCHY LANDING', 'FLOW LOST · MULTIPLIER RESET', 'sketchy');
       this.audio.trick('sketchy', false);
     }
     this.lostTricks = res.lost;
+    if (res.bail) {
+      this.bike.crash('bail');
+      this.onCrash('bail');
+      return;
+    }
+    this.endCombo(this.combo.step(this.physicsDt, this.stunts.busy), 'done');
+  }
+
+  /** A combo ended: pay its bonus ('done') or report it lost. */
+  private endCombo(r: ComboResult | null, how: 'done' | 'broken' | 'lost') {
+    if (!r || r.links < 2) return;
+    if (how === 'done') {
+      this.flow.addBonus(r.bonus);
+      this.hud.trick(`COMBO ×${r.links}`, `BONUS +${r.bonus.toLocaleString('en-US')}`, 'combo');
+      this.audio.trick('perfect', true);
+    } else {
+      this.hud.trick(`COMBO ×${r.links}`, how === 'broken' ? 'BROKEN · NO BONUS' : 'LOST IN THE CRASH', 'lost');
+    }
   }
 
   private handleEvents(ev: BikeEvents) {
-    if (ev.landed && this.state === 'playing') {
+    if (ev.landed && this.state === 'playing' && !this.bike.crashed) {
       const { impact, airTime, angleError } = ev.landed;
       this.camera.shake(Math.min(0.6, impact * 0.045));
       this.audio.land(impact);
@@ -519,18 +546,23 @@ export class Game {
     if (ev.crashed && this.state === 'playing') this.onCrash(ev.crashed);
   }
 
-  private onCrash(reason: 'head' | 'fell') {
+  private onCrash(reason: CrashReason) {
     this.state = 'crashed';
     this.recorder.cut(this.level.time, this.ghostSource());
     this.level.crashes++;
     const hadFlow = this.flow.flow > 1;
+    const comboLost = this.combo.break();
     this.flow.crash();
     this.startSlowmo(FEEL.crashSlowmo);
     this.audio.crash();
     this.crashFx();
     const lost = this.lostTricks;
     if (lost?.length) {
-      this.hud.trick(`${lost.map((p) => p.name).join(' + ')}`, 'LOST IN THE CRASH', 'lost');
+      const combo = comboLost && comboLost.links >= 2 ? ` · COMBO ×${comboLost.links}` : '';
+      this.hud.trick(`${lost.map((p) => p.name).join(' + ')}`, `LOST IN THE CRASH${combo}`, 'lost');
+      this.audio.lost();
+    } else if (comboLost && comboLost.links >= 2) {
+      this.endCombo(comboLost, 'lost');
       this.audio.lost();
     }
     this.crashTimer = reason === 'fell' ? 0.9 : 1.6;
@@ -548,6 +580,7 @@ export class Game {
     const a = angleDiff(p.angle, 0);
     let msg: string;
     if (reason === 'fell') msg = `You fell into the ${this.theme.fall}.`;
+    else if (reason === 'bail') msg = 'Bailed! Let go of JUMP sooner so the rider is back on the bike before landing.';
     else if (lost?.length) msg = `So close: ${lost.map((t) => t.name.toLowerCase()).join(' + ')} lost. Level out to match the landing slope.`;
     else if (a > 1.2) msg = 'Looped out. Ease off the lean back sooner.';
     else if (a < -0.7) msg = 'Nose-dived. Lean back to level the bike before you land.';
@@ -562,6 +595,7 @@ export class Game {
     this.touch.show(false);
     this.hud.flash('FINISH!', 1.5);
     const id = this.levelDef.id;
+    this.endCombo(this.combo.cashOut(), 'done');
     const out = this.progress.finish(id, this.level.time, this.flow.score);
     this.finishGhost(id);
     const t = targetsFor(id);
@@ -663,7 +697,9 @@ export class Game {
       this.rider.updateRagdoll(this.ragdollTime);
     } else {
       const comp = (b.rear.compression + b.front.compression) * 0.5;
-      this.rider.updateRiding(this.controller.controls.pitch, comp, b.airborne, vdt || 1 / 60);
+      const st = this.stunts;
+      const trick = this.state === 'playing' && st.body ? BODY_KINDS.indexOf(st.body) + 1 : 0;
+      this.rider.updateRiding(this.controller.controls.pitch, comp, b.airborne, vdt || 1 / 60, trick, trick ? st.bodyAmount : 0);
     }
 
     // Camera follows the rider when thrown off (it's more dramatic), otherwise the bike.
@@ -708,6 +744,8 @@ export class Game {
       this.hud.update(speedKmh, this.level.remaining(b.pose.x), this.level.progress(b.pose.x), this.level.time, vdt);
       const f = this.flow;
       this.hud.updateFlow(f.fraction, f.multiplier, f.score, f.ready, f.boosting, this.state === 'playing' ? this.stunts.live : '');
+      const c = this.combo;
+      this.hud.updateCombo(this.state === 'playing' && c.links >= 2 ? c.links : 0, c.points + c.bonus, c.windowFraction);
       this.hud.updateTargets(this.level.time, f.score);
       if (this.touch.isVisible) this.touch.setNitro(f.fraction, f.ready, f.boosting);
     }
@@ -717,7 +755,13 @@ export class Game {
 
   private ghostSource(): GhostSource {
     const b = this.bike;
-    return { x: b.pose.x, y: b.pose.y, angle: b.pose.angle, rear: b.wheels[0].length, front: b.wheels[1].length, lean: this.controller.controls.pitch };
+    return { x: b.pose.x, y: b.pose.y, angle: b.pose.angle, rear: b.wheels[0].length, front: b.wheels[1].length, lean: this.controller.controls.pitch, ...this.trickPose() };
+  }
+
+  /** Body trick for ghosts and the rider: 0 = riding, else BODY_KINDS index + 1, with how far into it. */
+  private trickPose() {
+    const st = this.stunts;
+    return st.body ? { trick: BODY_KINDS.indexOf(st.body) + 1, trickAmount: st.bodyAmount } : { trick: 0, trickAmount: 0 };
   }
 
   /** Ghost to race on this level: a friend's (if one came for it), else your best, unless switched off. */
@@ -985,11 +1029,12 @@ export class Game {
   }
 
   /** For automated tests: advance the game deterministically without rAF. */
-  debugStep(frames: number, frameMs = 1000 / 60, held: Partial<Record<'accelerate' | 'brake' | 'leanBack' | 'leanForward' | 'nitro', boolean>> = {}) {
+  debugStep(frames: number, frameMs = 1000 / 60, held: Partial<Record<'accelerate' | 'brake' | 'leanBack' | 'leanForward' | 'nitro' | 'jump', boolean>> = {}) {
     const ctl = this.controller.controls;
     for (let f = 0; f < frames; f++) {
       if (this.state === 'playing') {
         this.controller.nitroHeld = !!held.nitro;
+        this.controller.trickHeld = !!held.jump;
         ctl.throttle = held.accelerate ? 1 : 0;
         ctl.brake = held.brake ? 1 : 0;
         ctl.pitch = (held.leanBack ? 1 : 0) - (held.leanForward ? 1 : 0);
@@ -1002,7 +1047,7 @@ export class Game {
   }
 
   debugInfo() {
-    return { flow: this.flow.flow, multiplier: this.flow.multiplier, score: this.flow.score, boosting: this.flow.boosting, tricks: this.stunts.tricksLanded, fx: this.fx.dust.live + this.fx.glow.live, state: this.state, x: this.bike.pose.x, y: this.bike.pose.y, angle: this.bike.pose.angle, speed: this.bike.speed, airborne: this.bike.airborne, crashed: this.bike.crashed, info: this.scene.renderer.info.render, ghost: this.ghostTrack ? { who: this.ghostWho, x: this.ghostFrame.x, t: this.ghostClock, visible: !!this.ghostView?.root.visible } : null };
+    return { flow: this.flow.flow, multiplier: this.flow.multiplier, score: this.flow.score, boosting: this.flow.boosting, tricks: this.stunts.tricksLanded, body: this.stunts.body, bodyAmount: this.stunts.bodyAmount, combo: this.combo.links, live: this.stunts.live, fx: this.fx.dust.live + this.fx.glow.live, state: this.state, x: this.bike.pose.x, y: this.bike.pose.y, angle: this.bike.pose.angle, speed: this.bike.speed, airborne: this.bike.airborne, crashed: this.bike.crashed, info: this.scene.renderer.info.render, ghost: this.ghostTrack ? { who: this.ghostWho, x: this.ghostFrame.x, t: this.ghostClock, visible: !!this.ghostView?.root.visible } : null };
   }
 
   stopLoop() {

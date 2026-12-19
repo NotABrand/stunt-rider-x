@@ -304,7 +304,7 @@ function levelToLanding(b: MotorcyclePhysics, gain = 2.5): number {
 // 11. Flow rules: sketchy drains + resets multiplier; crash wipes; nitro spends Flow.
 {
   const f = new FlowMeter();
-  const clean = (grade: 'perfect' | 'good' | 'sketchy'): TrickResult => ({ kind: 'air', parts: [{ name: 'BACKFLIP', points: 500 }], base: 500, grade, airTime: 1.5, rotation: 6.3 });
+  const clean = (grade: 'perfect' | 'good' | 'sketchy'): TrickResult => ({ kind: 'air', parts: [{ name: 'BACKFLIP', points: 500 }], base: 500, grade, airTime: 1.5, rotation: 6.3, links: true });
   f.addTrick(clean('good'));
   f.addTrick(clean('perfect'));
   const multAfterTwo = f.multiplier;
@@ -362,19 +362,21 @@ function levelToLanding(b: MotorcyclePhysics, gain = 2.5): number {
 {
   const { LEVELS } = await import('../src/gameplay/Levels');
   const { Progress, targetsFor } = await import('../src/gameplay/Progress');
-  const { makeFlipPilot, plainPilot, rideLevel } = await import('./pilots');
+  const { makeTrickPilot, plainPilot, rideLevel } = await import('./pilots');
   const { PROGRESSION } = await import('../src/config/gameConfig');
 
-  // 15-17. Every level: finishable and time star reachable WITHOUT flips; score star needs flips and is reachable with them.
+  // 15-17. Every level: finishable and time star reachable WITHOUT flips; score star needs tricks
+  // (a plain rider can't reach it) and is reachable with flips, body tricks and combos.
   for (const l of LEVELS) {
     const layout = l.build();
     const t = targetsFor(l.id);
     const plain = rideLevel(layout, plainPilot);
     check(`${l.name}: finished without flips`, plain.finished, plain.finished ? `${plain.time.toFixed(1)} s` : `crash ${plain.crashed} at x=${plain.x.toFixed(0)}`);
     check(`${l.name}: time star without flips`, plain.finished && plain.time <= t.targetTime, `${plain.time.toFixed(1)} s ≤ ${t.targetTime} s`);
-    const flip = rideLevel(layout, makeFlipPilot());
-    const flips = flip.tricks.filter((x) => x.parts.some((p) => p.name.includes('FLIP'))).length;
-    check(`${l.name}: score star needs flips, reachable with them`, flip.finished && flip.score >= t.targetScore && plain.score < t.targetScore, `no flips ${plain.score}, ${flips} flips ${flip.score}, target ${t.targetScore}`);
+    // Best of: heel clickers only, heel clickers + backflips (a pilot can be unlucky on one level).
+    const runs = [rideLevel(layout, makeTrickPilot(-1, false)), rideLevel(layout, makeTrickPilot(-1))].filter((r) => r.finished);
+    const best = runs.reduce((a, r) => (r.score > a ? r.score : a), 0);
+    check(`${l.name}: score star needs tricks, reachable with them`, best >= t.targetScore && plain.score < t.targetScore, `no tricks ${plain.score}, best trick rider ${best}, target ${t.targetScore}`);
   }
 
   // 18. Gates never need the score star: 2 stars per earlier level unlocks every level, in order.
@@ -577,6 +579,178 @@ function levelToLanding(b: MotorcyclePhysics, gain = 2.5): number {
     const broken = new G.GhostStore({ getItem: () => { throw new Error('x'); }, setItem: () => { throw new Error('quota'); }, removeItem: () => {} });
     if (broken.offer('canyon', 1, 'A') || broken.best('canyon') !== null || broken.name !== GHOST.defaultName || !broken.enabled) errs.push('broken storage');
     check('saved ghosts', errs.length === 0, errs.join('; ') || 'faster replaces, slower kept out, name cleaned, corrupt/blocked storage ignored');
+  }
+}
+
+// ---------------------------------------------------------------- Stunts: body tricks + combos
+{
+  const { StuntTracker, BODY_KINDS } = await import('../src/gameplay/StuntTracker');
+  const { Combo, comboBonus } = await import('../src/gameplay/Combo');
+  const { COMBO, STUNTS, GHOST } = await import('../src/config/gameConfig');
+  const { LEVELS } = await import('../src/gameplay/Levels');
+  const G = await import('../src/gameplay/Ghost');
+  const { makeTrickPilot, rideLevel, setupLevel, idle } = await import('./pilots');
+  const dt = PHYSICS.timestep;
+
+  /**
+   * A scripted jump on a fake bike: `air` s in the air, JUMP held from `pressAt` for `holdFor` s with
+   * `lean`, then a clean landing and `after` s on the ground. Returns what the tracker reported.
+   */
+  const jump = (o: { air: number; pressAt?: number; holdFor?: number; lean?: number; rotation?: number; after?: number }) => {
+    const tr = new StuntTracker();
+    tr.clearCurrent(0);
+    const bike = { airborne: false, airTime: 0, crashed: null as unknown, speed: 15, pose: { angle: 0 }, rear: { grounded: true }, front: { grounded: true } };
+    const banked: any[] = [];
+    let bail = false;
+    let lost: any = null;
+    let minControl = 1;
+    const n = Math.round(o.air / dt);
+    const press = o.pressAt ?? 0.05;
+    for (let i = 0; i <= n + Math.round((o.after ?? 0.5) / dt); i++) {
+      const t = i * dt;
+      const inAir = i < n;
+      bike.rear.grounded = bike.front.grounded = !inAir;
+      bike.airborne = inAir && t > 0.02;
+      bike.airTime = inAir ? t : 0;
+      bike.pose.angle = inAir ? ((o.rotation ?? 0) * t) / o.air : 0;
+      const ev = i === n ? { landed: { impact: 2, airTime: o.air, angleError: 0, groundAngle: 0, wheelsDown: 2 } } : {};
+      const held = o.holdFor !== undefined && t >= press && t < press + o.holdFor;
+      const r = tr.step(bike as any, ev as any, dt, { trickHeld: held, lean: o.lean ?? 0 });
+      minControl = Math.min(minControl, tr.airControl);
+      banked.push(...r.banked);
+      if (r.bail) {
+        bail = true;
+        lost = r.lost;
+        break;
+      }
+    }
+    return { banked, bail, lost, minControl, names: banked.flatMap((b) => b.parts.map((p: any) => p.name)) };
+  };
+
+  // 47. Body tricks: lean at the press picks the trick, points grow with the hold, a quick tap scores nothing.
+  {
+    const errs: string[] = [];
+    const kinds: Array<[number, string]> = [[0, 'NO-HANDER'], [1, 'SUPERMAN'], [-1, 'HEEL CLICKER']];
+    for (const [lean, name] of kinds) {
+      const r = jump({ air: 1.4, holdFor: 0.6, lean });
+      if (r.bail || !r.names.includes(name)) errs.push(`${name}: got ${r.names.join('+') || 'nothing'}${r.bail ? ' (bail)' : ''}`);
+    }
+    const short = jump({ air: 1.4, holdFor: 0.4 });
+    const long = jump({ air: 1.6, holdFor: 0.8 });
+    const pts = (r: ReturnType<typeof jump>) => r.banked.flatMap((b) => b.parts).find((p: any) => p.name === 'NO-HANDER')?.points ?? 0;
+    if (!(pts(long) > pts(short) && pts(short) > 0)) errs.push(`hold scaling ${pts(short)} → ${pts(long)}`);
+    const tap = jump({ air: 1.2, holdFor: 0.05 });
+    if (tap.names.some((x: string) => x.includes('NO-HANDER')) || tap.bail) errs.push('a tap scored or bailed');
+    if (Math.abs(long.minControl - STUNTS.bodyAirControl) > 1e-9) errs.push(`air control ${long.minControl}`);
+    const ground = jump({ air: 0.01, pressAt: 0, holdFor: 1 });
+    if (ground.names.length || ground.bail) errs.push('trick started on the ground');
+    check('body tricks: pick, hold, points', errs.length === 0, errs.join('; ') || `no-hander ${pts(short)} → ${pts(long)} pts with a longer hold; air spin ×${STUNTS.bodyAirControl} mid-trick`);
+  }
+
+  // 48. Landing mid-trick is a bail (tricks lost); letting go in time lands it; one trick + a flip = one name.
+  {
+    const errs: string[] = [];
+    const late = jump({ air: 1.0, holdFor: 2, rotation: 2 * Math.PI });
+    if (!late.bail || !late.lost?.some((p: any) => p.name.includes('NO-HANDER'))) errs.push(`still held at touchdown: bail ${late.bail}, lost ${late.lost?.map((p: any) => p.name)}`);
+    // Released just early enough: rider is mostly back on (≤ bailAmount) at touchdown.
+    const close = jump({ air: 1.0, pressAt: 0.05, holdFor: 1.0 - 0.05 - STUNTS.bodyReturnTime * (1 - STUNTS.bailAmount) - 0.02 });
+    if (close.bail || !close.names.includes('NO-HANDER')) errs.push(`late release should land: ${close.names.join('+')} bail ${close.bail}`);
+    const combo = jump({ air: 1.5, holdFor: 0.5, lean: 1, rotation: 2 * Math.PI });
+    if (!combo.names.includes('SUPERMAN BACKFLIP')) errs.push(`named ${combo.names.join(' + ')}`);
+    // In the real physics: a rider who never lets go bails on the first real jump.
+    const layout = LEVELS[0].build();
+    const ctx = setupLevel(layout);
+    const tr = new StuntTracker();
+    tr.clearCurrent(ctx.bike.pose.angle);
+    let wasOff = false;
+    let held = false;
+    let bailed = false;
+    for (let i = 0; i < 20 / dt && !ctx.bike.crashed; i++) {
+      const off = ctx.bike.airborne;
+      if (off && !wasOff) held = false; // release, then press again in the air
+      else if (off) held = true;
+      wasOff = off;
+      const pre = ctx.bike.step({ ...idle, throttle: off ? 0.6 : 1, airControl: tr.airControl });
+      ctx.physics.step();
+      const post = ctx.bike.postStep();
+      const r = tr.step(ctx.bike, { ...pre, ...post }, dt, { trickHeld: held, lean: 0 });
+      if (r.bail) {
+        ctx.bike.crash('bail');
+        bailed = true;
+      }
+    }
+    if (!bailed || ctx.bike.crashed !== 'bail') errs.push(`never-let-go rider: crashed ${ctx.bike.crashed}`);
+    check('bail when landing mid-trick', errs.length === 0, errs.join('; ') || `held → bail (tricks lost); released in time → landed; "SUPERMAN BACKFLIP"; real bike bails at x=${ctx.bike.pose.x.toFixed(0)}`);
+  }
+
+  // 49. Combos: real tricks link, plain AIR doesn't, window waits while busy, bonus math, sketchy/crash end it.
+  {
+    const errs: string[] = [];
+    const c = new Combo();
+    c.add(500);
+    c.add(100, false); // plain AIR: no link, window untouched
+    if (c.links !== 1 || c.points !== 500) errs.push('plain AIR linked');
+    for (let i = 0; i < 10 / dt; i++) if (c.step(dt, true)) errs.push('expired while busy');
+    if (c.links !== 1) errs.push('busy window ran');
+    c.add(700);
+    let paid = null;
+    let t = 0;
+    while (!paid && t < 5) {
+      paid = c.step(dt, false);
+      t += dt;
+    }
+    if (!paid || paid.links !== 2 || paid.bonus !== Math.round(1200 * COMBO.bonusPerLink) || Math.abs(t - COMBO.window) > 2 * dt) errs.push(`payout ${JSON.stringify(paid)} after ${t.toFixed(2)} s`);
+    if (comboBonus(1, 999) !== 0 || comboBonus(50, 1000) !== Math.round(1000 * COMBO.maxBonus)) errs.push('bonus limits');
+    c.add(100);
+    c.add(100);
+    if (!c.break() || c.active) errs.push('break');
+    // A real ride: the trick rider chains tricks on Pine Valley and the bonus is in its score.
+    const r = rideLevel(LEVELS[1].build(), makeTrickPilot(0));
+    const best = r.combos.reduce((a, x) => Math.max(a, x.links), 0);
+    if (!r.finished || best < 3 || !r.combos.every((x) => x.bonus > 0)) errs.push(`ride: finished ${r.finished}, combos ${JSON.stringify(r.combos)}`);
+    check('combo chains', errs.length === 0, errs.join('; ') || `×2 pays ${COMBO.bonusPerLink * 100}% after ${COMBO.window} s idle; ${LEVELS[1].name} ride: combos ${r.combos.map((x) => `×${x.links} +${x.bonus}`).join(', ')}`);
+  }
+
+  // 50. Determinism with body tricks + combos: two identical rides score identically.
+  {
+    const a = rideLevel(LEVELS[1].build(), makeTrickPilot(1));
+    const b = rideLevel(LEVELS[1].build(), makeTrickPilot(1));
+    check('deterministic with body tricks', a.score === b.score && a.time === b.time && a.x === b.x, `${a.score} / ${b.score} pts, ${a.time.toFixed(3)} / ${b.time.toFixed(3)} s`);
+  }
+
+  // 51. Ghosts carry the trick pose (codec v2); version-1 codes still play; unknown versions rejected.
+  {
+    const errs: string[] = [];
+    const frames = Array.from({ length: 40 }, (_, i) => ({ t: i * 0.05, x: i, y: 0, angle: 0, rear: 0.3, front: 0.3, lean: 0, trick: i >= 10 && i < 20 ? 2 : 0, trickAmount: i >= 10 && i < 20 ? Math.min(1, (i - 9) / 4) : 0 }));
+    const ghost = { level: 'canyon', name: 'ANA', time: frames[39].t, score: 1, frames };
+    const back = await G.decodeGhost(await G.encodeGhost(ghost), LEVELS.map((l) => l.id));
+    const worst = back.frames.reduce((m, f, i) => Math.max(m, f.trick !== frames[i].trick ? 9 : Math.abs(f.trickAmount - frames[i].trickAmount)), 0);
+    if (worst > 0.006) errs.push(`trick pose error ${worst}`);
+    const mid = G.newFrame();
+    new G.GhostTrack(back).sample(0.5 + 0.025, mid); // between frames 10 and 11
+    if (mid.trick !== BODY_KINDS.indexOf('superman') + 1 || !(mid.trickAmount > 0.25 && mid.trickAmount < 0.5)) errs.push(`interpolated ${mid.trick} ${mid.trickAmount}`);
+    const v = GHOST.version;
+    (GHOST as { version: number }).version = 1;
+    const v1 = await G.encodeGhost(ghost);
+    (GHOST as { version: number }).version = 3;
+    let v3: string | null = null;
+    try {
+      v3 = await G.encodeGhost(ghost);
+    } catch {
+      v3 = null; // can't even write it: fine
+    }
+    (GHOST as { version: number }).version = v;
+    const old = await G.decodeGhost(v1);
+    if (old.frames.length !== 40 || old.frames.some((f) => f.trick !== 0)) errs.push('v1 code not read as plain riding');
+    if (v3) {
+      try {
+        await G.decodeGhost(v3);
+        errs.push('version 3 accepted');
+      } catch (e) {
+        if (!(e instanceof G.GhostError)) errs.push('version 3: wrong error');
+      }
+    }
+    check('ghosts show body tricks', errs.length === 0, errs.join('; ') || `trick pose round trip ≤ 0.6%, interpolates, v1 codes still play, unknown versions rejected`);
   }
 }
 
