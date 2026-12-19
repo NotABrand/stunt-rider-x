@@ -416,5 +416,169 @@ function levelToLanding(b: MotorcyclePhysics, gain = 2.5): number {
   }
 }
 
+// ---------------------------------------------------------------- Phase 4: ghosts
+{
+  const { LEVELS } = await import('../src/gameplay/Levels');
+  const G = await import('../src/gameplay/Ghost');
+  const { GHOST } = await import('../src/config/gameConfig');
+  const { makeFlipPilot, setupLevel } = await import('./pilots');
+  const ids = LEVELS.map((l) => l.id);
+
+  /** Ride a level with the flip pilot while recording, exactly as Game does (sample per physics step). */
+  const recordRun = (id: string) => {
+    const def = LEVELS.find((l) => l.id === id)!;
+    const layout = def.build();
+    const ctx = setupLevel(layout);
+    const pilot = makeFlipPilot();
+    const rec = new G.GhostRecorder(1 / PHYSICS.timestep);
+    const src = () => ({ x: ctx.bike.pose.x, y: ctx.bike.pose.y, angle: ctx.bike.pose.angle, rear: ctx.bike.wheels[0].length, front: ctx.bike.wheels[1].length, lean: 0 });
+    const truth: Array<{ t: number; x: number; y: number }> = [];
+    let t = 0;
+    rec.reset(0, src());
+    for (let i = 0; i < 150 / PHYSICS.timestep; i++) {
+      const c = pilot(ctx.bike, layout);
+      ctx.bike.step({ ...c, boost: 0 });
+      ctx.physics.step();
+      ctx.bike.postStep();
+      t += PHYSICS.timestep;
+      rec.step(t, src());
+      if (i % 7 === 0) truth.push({ t, x: ctx.bike.pose.x, y: ctx.bike.pose.y });
+      if (ctx.bike.pose.x >= layout.finishX || ctx.bike.crashed) break;
+    }
+    return { ghost: rec.finish(t, src(), id, 'Ana <b>', 12345), truth, layout };
+  };
+
+  // 42. Round trip: encode → decode gives the same run (within quantisation) on every level; codes stay small.
+  {
+    const errs: string[] = [];
+    const sizes: string[] = [];
+    let worst = 0;
+    for (const id of ids) {
+      const { ghost } = recordRun(id);
+      if (!ghost) {
+        errs.push(`${id}: no ghost`);
+        continue;
+      }
+      const code = await G.encodeGhost(ghost);
+      const back = await G.decodeGhost(G.ghostLink('https://example.test/play/?x=1#old', code), ids);
+      sizes.push(`${id} ${(code.length / 1024).toFixed(1)}K`);
+      if (code.length > 6000) errs.push(`${id} code ${code.length} chars`);
+      if (back.frames.length !== ghost.frames.length || back.level !== id || back.score !== 12345 || Math.abs(back.time - ghost.time) > 0.001) errs.push(`${id} header/frames`);
+      if (back.name !== 'ANA B') errs.push(`name "${back.name}"`);
+      for (let i = 0; i < back.frames.length; i++) {
+        const a = ghost.frames[i];
+        const b = back.frames[i];
+        worst = Math.max(worst, Math.abs(a.x - b.x), Math.abs(a.y - b.y), Math.abs(a.angle - b.angle) / 10, Math.abs(a.rear - b.rear));
+      }
+    }
+    if (worst > 0.006) errs.push(`max error ${worst.toFixed(4)}`);
+    check('ghost codec round trip, all levels', errs.length === 0, errs.join('; ') || `${sizes.join(', ')}; max error ${(worst * 1000).toFixed(1)} mm`);
+  }
+
+  // 43. Playback follows the real ride: between samples the ghost stays within a few cm of the true path.
+  {
+    const { ghost, truth } = recordRun('canyon');
+    const track = new G.GhostTrack(ghost!);
+    const f = G.newFrame();
+    let worst = 0;
+    for (const p of truth) {
+      track.sample(p.t, f);
+      worst = Math.max(worst, Math.hypot(f.x - p.x, f.y - p.y));
+    }
+    const flips = Math.abs(ghost!.frames[ghost!.frames.length - 1].angle - ghost!.frames[0].angle) / (Math.PI * 2);
+    // 20 Hz samples: worst case is the instant of a landing kink (a few ms of travel).
+    check('ghost playback matches the ride', worst < 0.12 && flips > 0.8, `max ${(worst * 100).toFixed(1)} cm off the true path at ${truth.length} points; angle unwrapped through ${flips.toFixed(1)} turns`);
+  }
+
+  // 44. Crash + respawn: same-time frames teleport; splits read the first crossing.
+  {
+    const s = (x: number) => ({ x, y: 0, angle: 0, rear: 0.5, front: 0.9, lean: 0 });
+    const rec = new G.GhostRecorder(120);
+    rec.reset(0, s(0));
+    let t = 0;
+    let x = 0;
+    for (let i = 0; i < 240; i++) ((t += 1 / 120), (x += 0.1), rec.step(t, s(x))); // 2 s, 24 m
+    rec.cut(t, s(x)); // crash at x=24
+    rec.cut(t, s(10)); // respawn at checkpoint x=10, clock stopped
+    for (let i = 0; i < 240; i++) ((t += 1 / 120), (x = 10 + (i + 1) * 0.1), rec.step(t, s(x)));
+    const g = rec.finish(t, s(x), 'canyon', 'x', 0)!;
+    const tr = new G.GhostTrack(g);
+    const f = G.newFrame();
+    const before = tr.sample(2 - 1e-6, f).x;
+    const after = tr.sample(2 + 1e-6, f).x;
+    const split = tr.timeAtX(12);
+    const errs: string[] = [];
+    if (Math.abs(before - 24) > 0.05) errs.push(`before ${before}`);
+    if (Math.abs(after - 10) > 0.05) errs.push(`after ${after}`);
+    if (split === null || Math.abs(split - 1.0) > 0.01) errs.push(`split ${split}`);
+    if (tr.timeAtX(1000) !== null) errs.push('never-reached x should be null');
+    check('crash + respawn teleport, splits', errs.length === 0, errs.join('; ') || `ghost jumps 24 m → 10 m at t=2 s; reaches 12 m at ${split!.toFixed(2)} s`);
+  }
+
+  // 45. Damaged, foreign or hostile codes are rejected cleanly (never throw anything but GhostError).
+  {
+    const { ghost } = recordRun('canyon');
+    const good = await G.encodeGhost(ghost!);
+    const raw = G.packGhost(ghost!);
+    const rawCode = G.toBase64Url(new Uint8Array([0, ...raw]));
+    const wrongVer = raw.slice();
+    wrongVer[2] = 99;
+    const bad: Array<[string, string]> = [
+      ['empty', ''],
+      ['garbage', 'hello world!'],
+      ['truncated', good.slice(0, good.length >> 1)],
+      ['flipped chars', good.slice(0, 40) + (good[40] === 'A' ? 'B' : 'A') + good.slice(41)],
+      ['wrong version', G.toBase64Url(new Uint8Array([0, ...wrongVer]))],
+      ['unknown level', await G.encodeGhost({ ...ghost!, level: 'moon' })],
+      ['bad mode byte', G.toBase64Url(new Uint8Array([7, ...raw]))],
+      ['too long', 'A'.repeat(GHOST.maxCodeLength + 1)],
+      ['trailing bytes', G.toBase64Url(new Uint8Array([0, ...raw, 0]))],
+    ];
+    const errs: string[] = [];
+    for (const [label, code] of bad) {
+      try {
+        await G.decodeGhost(code, ids);
+        errs.push(`${label} accepted`);
+      } catch (e) {
+        if (!(e instanceof G.GhostError)) errs.push(`${label}: ${(e as Error).message}`);
+      }
+    }
+    // Random bytes: must never crash the decoder with anything but a GhostError.
+    let seed = 7;
+    const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+    for (let k = 0; k < 300; k++) {
+      const len = 1 + Math.floor(rnd() * 200);
+      const b = new Uint8Array(len).map(() => Math.floor(rnd() * 256));
+      if (k % 3 === 0) b[0] = 0;
+      try {
+        await G.decodeGhost(G.toBase64Url(b), ids);
+      } catch (e) {
+        if (!(e instanceof G.GhostError)) errs.push(`random #${k}: ${(e as Error).message}`);
+      }
+    }
+    const rawOk = (await G.decodeGhost(rawCode, ids)).frames.length === ghost!.frames.length;
+    if (!rawOk) errs.push('uncompressed code not readable');
+    check('bad ghost codes rejected', errs.length === 0, errs.slice(0, 4).join('; ') || `${bad.length} bad codes + 300 random rejected; uncompressed codes still read`);
+  }
+
+  // 46. Saved ghosts: only a faster run replaces the best; name/on-off persist; broken storage is harmless.
+  {
+    const m = new Map<string, string>();
+    const st = { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) };
+    const gs = new G.GhostStore(st);
+    const errs: string[] = [];
+    if (!gs.offer('canyon', 30, 'A') || gs.offer('canyon', 31, 'B') || !gs.offer('canyon', 29, 'C') || gs.best('canyon')?.code !== 'C') errs.push('best rule');
+    gs.name = '  zoë the <great> rider ';
+    if (new G.GhostStore(st).name !== 'ZOË THE GREA') errs.push(`name ${new G.GhostStore(st).name}`);
+    gs.enabled = false;
+    if (new G.GhostStore(st).enabled) errs.push('enabled not saved');
+    m.set(GHOST.storagePrefix + 'forest', '{oops');
+    if (gs.best('forest') !== null) errs.push('corrupt entry');
+    const broken = new G.GhostStore({ getItem: () => { throw new Error('x'); }, setItem: () => { throw new Error('quota'); }, removeItem: () => {} });
+    if (broken.offer('canyon', 1, 'A') || broken.best('canyon') !== null || broken.name !== GHOST.defaultName || !broken.enabled) errs.push('broken storage');
+    check('saved ghosts', errs.length === 0, errs.join('; ') || 'faster replaces, slower kept out, name cleaned, corrupt/blocked storage ignored');
+  }
+}
+
 console.log(failures ? `\n${failures} check(s) failed` : '\nAll physics checks passed');
 process.exit(failures ? 1 : 0);

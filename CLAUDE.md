@@ -9,7 +9,8 @@ History, decisions and the agreed USP: `PROGRESS.md` (repo root). Note: `docs/MA
 - Mobile touch controls were reworked after user feedback (see PROGRESS.md).
 - **Phase 2 (stunts & game feel, "Every trick is fuel"): built and tested** — trick detection, landing grades, Flow meter + multiplier + nitro, score, particles, camera stunt moves, slow-mo, Web Audio sound. Awaiting the user's own play-test (esp. on a real phone, and the sound).
 - **Phase 3 (levels & progression): built and tested on branch `phase-3`** — 5 levels / 5 landscapes, 3 stars each (finish, target time, target score), star gates 0/2/4/6/8, saved progress, level select + intro + finish screens. Awaiting user play-test.
-- **Next: Phase 4** = "beat my ghost" links (physics + Flow are deterministic: test 13).
+- **Phase 4 ("beat my ghost"): built and tested on branch `phase-4`** — best-run ghost per level, checkpoint/finish splits, CHALLENGE A FRIEND links (`#g=CODE`, no server), friend's ghost from a link or pasted code. Awaiting user play-test. Links only reach friends once the game is hosted online.
+- **Next: Phase 5** = "Canyon of the Day" (seeded daily track, streak, modifiers). Replays/crash-cam from the ghost recording are an optional extra.
 
 ## Commands
 ```bash
@@ -57,7 +58,9 @@ Definition of done for any change: `typecheck` clean, `test:sim` all PASS, `buil
 | `gameplay/FlowMeter.ts` | Pure Flow/score: tricks fill Flow, clean landings in a row raise the ×multiplier (max ×4), sketchy drains + resets, crash wipes; `step(dt, nitroHeld)` → boost 0..1 |
 | `effects/Particles.ts` | Pooled CPU particles (`THREE.Points`, one draw call per pool): dust + glow (nitro flame, sparks). Visual only |
 | `audio/AudioManager.ts` | Synthesised Web Audio (no files): engine (gear pitch), wind, nitro hiss, landing thud, crash, trick chimes. Unlocks on first gesture; mute in localStorage `srx.muted` |
-| `tests/physicsSim.ts` | 41 headless checks: Phase 1 physics, Phase 2 stunts/Flow/nitro/determinism, Phase 3 (every level finished without flips inside the time target, score target needs flips and is reachable, gates, progress rules) |
+| `gameplay/Ghost.ts` | Pure ghost logic: `GhostRecorder` (pose every 1/20 s of level time + crash/respawn cuts), `GhostTrack` playback (interpolated; same-time frames = teleport; `timeAtX` for splits), codec (zigzag-varint deltas → deflate-raw → base64url, strict validation, `GhostError`), `GhostStore` (best-time ghost per level `srx.ghost.v1.<id>`, name `srx.name`, on/off `srx.ghostOn`) |
+| `motorcycle/GhostView.ts` | See-through bike + rider (one translucent material, no shadows) driven by a ghost frame; fades near the player and after its finish |
+| `tests/physicsSim.ts` | 46 headless checks: Phase 1 physics, Phase 2 stunts/Flow/nitro/determinism, Phase 3 (every level finished without flips inside the time target, score target needs flips and is reachable, gates, progress rules), Phase 4 (ghost codec round trip on every level, playback matches the ride, crash/respawn teleport + splits, bad codes rejected, saved ghosts) |
 | `tests/pilots.ts`, `tests/levelReport.ts` | Automatic riders (plain / flip) shared by tests; report script prints per-level times + scores for tuning targets |
 
 ## Physics model (don't break these invariants)
@@ -73,15 +76,18 @@ Definition of done for any change: `typecheck` clean, `test:sim` all PASS, `buil
 - Crash = helmet/chest probes touch ground, or falling below `layout.minY - fallLimit`.
 
 ## Controls
+Ghosts: intro screen picks the ghost (friend / YOUR BEST / OFF); finish screen CHALLENGE A FRIEND → name + link (native share on phones, else copy); title RACE A GHOST CODE takes a pasted link/code (any text containing `#g=…`). A friend's challenge may be ridden on a locked level (its stars count).
 Keyboard: W/↑ gas, S/↓ brake, A/← lean back (nose up), D/→ lean forward, Space jump, Shift/N nitro (hold), M mute, R restart, Esc/P pause, Enter start/continue.
 Touch (user-requested layout — keep it): big bottom thumb zones; **left zone = lean back | lean forward**, **right zone = brake | gas** (finger x-position picks the action, slide to switch, multi-touch); **JUMP button on the LEFT** above the lean pads (user asked for this); swipe up fast on the right zone also jumps; **AUTO GAS** toggle top-centre (localStorage `srx.autoGas`); **NITRO button on the RIGHT** above the gas zone (mirrors JUMP; its ring shows Flow). Flow meter sits under AUTO GAS on touch. Touch UI shows only on coarse-pointer devices or after a real touch.
 
 ## Conventions
 - Assets are procedural, plus GLB scenery in `public/models/` (Pine Valley: Quaternius MegaKit, CC0) and the GLB bike `public/models/bike/naked-bike.glb` (Sidra, **CC BY 4.0: keep the title-screen credit** `.credits` in `ui/Screens.ts`). A theme prop of kind `'model'` lists GLB files + a procedural `fallback` (used when files can't load, e.g. `build:single`); loaded per level by `environment/PropModels.ts`. Every model file must be listed with source + licence in `public/models/CREDITS.md`. Convert with `npx @gltf-transform/cli` (512 px WebP textures). Watch triangles: GLB trees are ~3k tris each.
+- Ghosts record **poses, not inputs**: browsers' Math.sin/cos/atan2 differ (V8 vs JavaScriptCore), so input replays could drift across devices. Ghost codec changes must bump `GHOST.version`. The keyboard handler ignores keys typed into text fields (except Esc).
+- Model loads (`loadModelBike`, `loadPropModels`) remember failures and time out: three's FileLoader can leave a failed URL "in flight" (file:// single-file build), so a repeat load would hang.
 - Dispose geometries/materials/textures you create (`disposeHierarchy` in `motorcycle/parts.ts`).
 - Instanced meshes for repeated props; few shadow casters.
 - Headless browser testing: Playwright + `/usr/bin/google-chrome` with swiftshader works but renders at ~1 fps — stop the loop (`__srx.stopLoop()`) and drive with `__srx.debugStep(frames, ms, held)` (`held` also takes `nitro`). `debugInfo()` includes flow/multiplier/score/tricks/fx.
 - `.claude/launch.json` has a dev-server config and an attach-only config for a Vite server already running on :5173 (Vite refuses a second dev server for the same project).
 
 ## Known limitations
-Sound is simple synthesis (no recorded samples). Single-body ragdoll. Star targets tuned on sim pilots, not humans. Every clean jump (even plain AIR) counts toward the multiplier — tune `FLOW.landingsPerStep` if ×4 comes too easily. Bundle ~5 MB (Rapier WASM inlined by the compat build) → Phase 6 should split/lazy-load. 60 FPS not yet verified on real hardware.
+Ghost links need the game hosted (a localhost/file link only opens on that machine; the share screen says so). Ghost times aren't verified (no server): fine between friends. Sound is simple synthesis (no recorded samples). Single-body ragdoll. Star targets tuned on sim pilots, not humans. Every clean jump (even plain AIR) counts toward the multiplier — tune `FLOW.landingsPerStep` if ×4 comes too easily. Bundle ~5 MB (Rapier WASM inlined by the compat build) → Phase 6 should split/lazy-load. 60 FPS not yet verified on real hardware.

@@ -20,6 +20,21 @@ export interface PropModels {
 
 const empty = (): PropModels => ({ parts: new Map(), dispose() {} });
 
+/**
+ * Files that failed once are not asked for again: three's FileLoader can leave a failed URL "in flight"
+ * (file:// in the single-file build), and a second request for it would never settle. Loads also time out.
+ */
+const failed = new Set<string>();
+const LOAD_TIMEOUT_MS = 15000;
+
+function loadWithTimeout(loader: GLTFLoader, url: string) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('timed out')), LOAD_TIMEOUT_MS);
+  });
+  return Promise.race([loader.loadAsync(url), timeout]).finally(() => clearTimeout(timer));
+}
+
 export async function loadPropModels(theme: Theme): Promise<PropModels> {
   const urls = [...new Set(theme.props.flatMap((p) => (p.kind === 'model' ? (p.models ?? []) : [])))];
   if (!urls.length) return empty();
@@ -30,10 +45,11 @@ export async function loadPropModels(theme: Theme): Promise<PropModels> {
   const geometries: THREE.BufferGeometry[] = [];
   const parts = new Map<string, ModelPart[]>();
 
-  const results = await Promise.allSettled(urls.map((u) => loader.loadAsync(base + u)));
+  const results = await Promise.allSettled(urls.map((u) => (failed.has(u) ? Promise.reject(new Error('failed before')) : loadWithTimeout(loader, base + u))));
   results.forEach((r, i) => {
     if (r.status !== 'fulfilled') {
-      console.warn(`[models] ${urls[i]} not loaded, using procedural props`, r.reason);
+      if (!failed.has(urls[i])) console.warn(`[models] ${urls[i]} not loaded, using procedural props`, r.reason);
+      failed.add(urls[i]);
       return;
     }
     const scene = r.value.scene;

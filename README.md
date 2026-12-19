@@ -2,7 +2,8 @@
 
 A browser-based 3D motorcycle stunt game built with **Three.js**, **Rapier**, **TypeScript** and **Vite**.
 
-> **Status: Phase 3 – Levels & progression.** Five levels across five landscapes (desert canyon, pine
+> **Status: Phase 4 – Beat my ghost.** Race your best run's ghost, or send a friend a link to race yours.
+> **Phase 3 – Levels & progression.** Five levels across five landscapes (desert canyon, pine
 > forest, snowy ridge, lava quarry, sea cliffs), each with 3 stars to earn and star gates to unlock the next.
 > Real suspension physics, ramps, gaps, jumps, air control, crashes and checkpoints, plus
 > **"Every trick is fuel"**: flips, wheelies and clean landings fill a **Flow** meter that powers **nitro**
@@ -31,6 +32,17 @@ Each level has three stars: **finish**, **beat the target time**, and **reach th
 kept once earned. The finish and time stars never need flips, so two stars per level unlock everything;
 the score star is where flips and nitro come in. Targets and gates are in `PROGRESSION` in
 `src/config/gameConfig.ts`. Progress is saved in the browser (`srx.progress.v1`).
+
+## Ghosts: beat my ghost
+
+- Your **fastest run on each level becomes a ghost**: a see-through rider you race next time. Splits at each
+  checkpoint and the finish show if you're ahead (green) or behind (red). Pick or switch off the ghost on the
+  level intro.
+- **Challenge a friend:** after a run, CHALLENGE A FRIEND gives you a link (share sheet on phones, copy on desktop).
+  The whole ghost (~3 KB) is inside the link after `#g=`, so no server is involved. Opening it goes straight to that
+  level with your ghost. Friends can also paste the link into **RACE A GHOST CODE** on the title screen.
+- Links only open for friends when the game is hosted online. A `localhost` or local-file link opens only on your
+  own machine.
 
 ## Run it
 

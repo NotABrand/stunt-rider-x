@@ -120,6 +120,36 @@ Not verified / limitations:
 - Draw calls dropped ~245 → 114 (Canyon Run): the procedural bike was ~130 small meshes. Triangles +21k.
 - Procedural bike stays as the fallback (missing file, `build:single`); checked by pointing the URL at a missing file.
 
+## Phase 4 — "Beat my ghost" (built 2026-12-19, branch `phase-4` off `develop`, awaiting user play-test)
+Plan approved as proposed (ghosts + share links + friend race; replays left for later).
+- **Recording = poses, not inputs.** The physics is deterministic on one machine (test 13), but Safari and Chrome
+  compute sin/cos/atan2 differently, so a friend's phone replaying inputs could drift. The ghost stores the bike
+  pose 20×/s of level time (x, y, unwrapped angle, both suspension lengths, rider lean) plus crash/respawn cuts.
+- **Codec** (`gameplay/Ghost.ts`): quantised (cm / mrad / mm), zigzag-varint deltas, deflate-raw (CompressionStream),
+  base64url. A 21–25 s run ≈ 2.9 K characters; the link is `…/#g=CODE` (hash: never sent to a server). Strict
+  decoding: version, level id, ranges, frame count, trailing bytes; 300 random inputs fuzzed in the tests.
+- **Your ghost**: the fastest run per level is saved (`srx.ghost.v1.<level>`) and raced next time. HUD split at
+  each checkpoint and the finish (green ahead / red behind); the finish screen says by how much.
+- **Friends**: CHALLENGE A FRIEND (finish screen) → name + link; phones use the native share sheet, desktop copies
+  (falls back to a selected field when the clipboard is blocked). Opening a link (or pasting any text containing
+  it into RACE A GHOST CODE) jumps to that level's intro: "ANA challenges you: 0:21.2". Locked levels can be ridden
+  for a challenge. Intro lets you pick the ghost (friend / your best / off; off is remembered).
+- **Ghost view** (`motorcycle/GhostView.ts`): a second copy of the bike + rider in one translucent cyan material,
+  name tag over it, fades when it overlaps you and after it finishes. +~35 draw calls / +30 k triangles while visible.
+- **Fixed on the way**: model loads could hang forever in the single-file build when a file was requested twice
+  (three's FileLoader keeps a failed file:// URL "in flight"): the ghost's bike hung startup, and re-entering Pine
+  Valley hung (an older bug). Failures are now remembered and loads time out. Keys typed in text fields no longer
+  drive the game. Touch: the split replaces the star-time line so the time chip doesn't grow onto the speedo.
+- **Tests**: 46 checks (5 new): codec round trip on all 5 levels (≤ 5 mm error), playback within 8.3 cm of the true
+  path, crash/respawn teleport + splits, bad/damaged/hostile codes rejected, saved-ghost rules.
+- **Browser**: desktop + touch (740×360): record → best saved → race with splits → faster run replaces best →
+  share → open link fresh → race friend; bad link / bad paste messages; locked-level challenge; memory flat over
+  level switches; single-file build loads, switches levels and races ghosts (procedural bikes there).
+
+Not verified / limitations:
+- Links only work for friends once the game is hosted online (not set up yet). Native share sheet untested on a real
+  phone. Ghost times are trusted (no server). Ghosts are visual only (no collisions, by design).
+
 ## Next steps
-User play-test of Phase 3 (all five levels, desktop + phone), tune targets from feedback, then Phase 4.
-Phase 2's sound and phone play-test are still outstanding too.
+User play-test of Phases 2–4 (desktop + a real phone). Decide hosting so ghost links can be shared.
+Then Phase 5 ("Canyon of the Day"), or replays/crash-cam from the ghost recording.

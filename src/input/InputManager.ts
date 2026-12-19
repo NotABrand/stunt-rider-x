@@ -32,6 +32,8 @@ export class InputManager {
     const down = (e: KeyboardEvent) => {
       const a = this.codeToAction.get(e.code);
       if (!a) return;
+      // Typing in a text field (ghost name / code): leave keys to the field, except Esc.
+      if (isEditable(e.target) && e.code !== 'Escape') return;
       e.preventDefault();
       if (!e.repeat) this.pressed.add(a);
       this.held.add(a);
@@ -126,4 +128,9 @@ export class InputManager {
   dispose() {
     this.cleanup.forEach((f) => f());
   }
+}
+
+function isEditable(t: EventTarget | null): boolean {
+  const el = t as HTMLElement | null;
+  return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable === true);
 }

@@ -27,6 +27,10 @@ export class GameHUD {
   private targetTime = Infinity;
   private targetScore = Infinity;
   private lastTargets = '';
+  private readonly splitEl: HTMLElement;
+  private splitTimer = 0;
+  private readonly ghostTag: HTMLElement;
+  private lastTag = '';
 
   constructor(parent: HTMLElement) {
     this.el = document.createElement('div');
@@ -34,7 +38,7 @@ export class GameHUD {
     this.el.innerHTML = `
       <div class="hud-top-left">
         <div class="hud-chip"><span class="hud-label">LEVEL</span><span class="hud-level">1</span></div>
-        <div class="hud-chip"><span class="hud-label">TIME</span><span class="hud-time mono">0:00.0</span><span class="hud-target t-time mono" title="Time star"></span></div>
+        <div class="hud-chip"><span class="hud-label">TIME</span><span class="hud-time mono">0:00.0</span><span class="hud-target t-time mono" title="Time star"></span><span class="hud-split mono" aria-live="polite"></span></div>
       </div>
       <div class="hud-top-right">
         <div class="hud-dist"><span class="hud-label">TO FINISH</span><span class="hud-dist-val mono">0 m</span></div>
@@ -56,7 +60,8 @@ export class GameHUD {
         </svg>
         <div class="speedo-readout"><span class="speedo-val mono">0</span><span class="hud-label">KM/H</span></div>
       </div>
-      <div class="hud-toast"></div>`;
+      <div class="hud-toast"></div>
+      <div class="ghost-tag" aria-hidden="true"></div>`;
     parent.appendChild(this.el);
     const q = <T extends Element>(s: string) => this.el.querySelector(s) as T;
     this.speedVal = q('.speedo-val');
@@ -76,6 +81,8 @@ export class GameHUD {
     this.liveEl = q('.hud-live');
     this.tTime = q('.t-time');
     this.tScore = q('.t-score');
+    this.splitEl = q('.hud-split');
+    this.ghostTag = q('.ghost-tag');
     (q('.flow-min') as HTMLElement).style.left = `${(NITRO.minToStart / FLOW.max) * 100}%`;
     const len = this.speedArc.getTotalLength?.() || 255;
     this.speedArc.style.strokeDasharray = `${len}`;
@@ -126,6 +133,41 @@ export class GameHUD {
       this.toastTimer -= dt;
       if (this.toastTimer <= 0) this.toast.classList.remove('show');
     }
+    if (this.splitTimer > 0) {
+      this.splitTimer -= dt;
+      if (this.splitTimer <= 0) this.splitEl.classList.remove('show');
+    }
+  }
+
+  /** Checkpoint / finish split against the ghost: negative = you're ahead. */
+  split(delta: number, who: string, seconds: number) {
+    const ahead = delta <= 0;
+    const tie = Math.abs(delta) < 0.005;
+    this.splitEl.textContent = tie ? `±0.00 vs ${who}` : `${ahead ? '−' : '+'}${Math.abs(delta).toFixed(2)} vs ${who}`;
+    this.splitEl.classList.toggle('ahead', ahead);
+    this.splitEl.classList.toggle('behind', !ahead);
+    this.splitEl.classList.remove('show');
+    void this.splitEl.offsetWidth;
+    this.splitEl.classList.add('show');
+    this.splitTimer = seconds;
+  }
+
+  clearSplit() {
+    this.splitTimer = 0;
+    this.splitEl.classList.remove('show');
+  }
+
+  /** Name tag over the ghost, at screen position (px). Pass null to hide. */
+  ghostLabel(text: string | null, x = 0, y = 0, alpha = 1) {
+    if (text === null || alpha <= 0.02) {
+      if (this.lastTag !== '') this.ghostTag.style.opacity = '0';
+      this.lastTag = '';
+      return;
+    }
+    if (text !== this.lastTag) this.ghostTag.textContent = text;
+    this.lastTag = text;
+    this.ghostTag.style.opacity = String(Math.min(1, alpha));
+    this.ghostTag.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px) translate(-50%, -100%)`;
   }
 
   /** Flow bar, multiplier, score and the live ground-trick counter. */

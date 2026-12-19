@@ -2,14 +2,21 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { BIKE, BIKE_MODEL } from '../config/gameConfig';
 import { lerp } from '../utils/math';
-import type { BikePose, MotorcyclePhysics } from './MotorcyclePhysics';
+import type { BikePose } from './MotorcyclePhysics';
 import type { RiderFit } from './Rider';
+
+/** The simulation state a bike view reads (MotorcyclePhysics, or a ghost's recorded pose). */
+export interface BikeVisualState {
+  readonly wheels: ReadonlyArray<{ readonly length: number }>;
+  readonly rear: { readonly spin: number };
+  readonly front: { readonly spin: number };
+}
 
 /** What Game needs from a bike view (procedural Motorcycle or this GLB bike). */
 export interface BikeView {
   readonly root: THREE.Group;
   readonly riderMount: THREE.Group;
-  update(physics: MotorcyclePhysics, pose: BikePose, dt: number): void;
+  update(physics: BikeVisualState, pose: BikePose, dt: number): void;
   dispose(): void;
   /** Rider hip/grip/peg points for this bike (default: the procedural dirt bike's). */
   readonly riderFit?: RiderFit;
@@ -200,7 +207,7 @@ export class ModelBike implements BikeView {
     }
   }
 
-  update(physics: MotorcyclePhysics, pose: BikePose, dt: number) {
+  update(physics: BikeVisualState, pose: BikePose, dt: number) {
     this.root.position.set(pose.x, pose.y, 0);
     this.root.rotation.set(0, 0, pose.angle);
     const k = Math.min(1, dt * 30);
@@ -235,15 +242,30 @@ export class ModelBike implements BikeView {
   }
 }
 
-/** Load and fit the GLB bike; null (procedural bike is used) if disabled or anything fails. */
+/** Set once a load has failed: later calls (the ghost's bike) go straight to the procedural bike. */
+let modelFailed = false;
+
+/**
+ * Load and fit the GLB bike; null (procedural bike is used) if disabled or anything fails.
+ * Never hangs: three's FileLoader can leave a failed URL "in flight" (e.g. file:// in the single-file build),
+ * so a second load of it would wait forever. Failures are remembered and loads time out.
+ */
 export async function loadModelBike(): Promise<ModelBike | null> {
-  if (!BIKE_MODEL.url) return null;
+  if (!BIKE_MODEL.url || modelFailed) return null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const gltf = await new GLTFLoader().loadAsync((import.meta.env?.BASE_URL ?? '/') + BIKE_MODEL.url);
+    const url = (import.meta.env?.BASE_URL ?? '/') + BIKE_MODEL.url;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`timed out after ${BIKE_MODEL.loadTimeout} s`)), BIKE_MODEL.loadTimeout * 1000);
+    });
+    const gltf = await Promise.race([new GLTFLoader().loadAsync(url), timeout]);
     return new ModelBike(gltf.scene);
   } catch (e) {
+    modelFailed = true;
     console.warn('[bike] GLB bike not loaded, using the procedural bike', e);
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
