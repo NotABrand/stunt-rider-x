@@ -113,6 +113,8 @@ export const RENDER = {
   /** Phones/tablets: fewer pixels and a smaller shadow map keep the frame rate (and controls) responsive. */
   mobileMaxPixelRatio: 1.5,
   mobileShadowMapSize: 1024,
+  /** Phones get this share of the scenery props. */
+  mobilePropScale: 0.6,
   shadowExtent: 26,
   fogDensity: 0.0019,
   exposure: 0.8,
@@ -212,6 +214,8 @@ export const FX = {
   nitroPerSecond: 90,
   crashSparks: 45,
   crashDust: 50,
+  /** Volcano landscape only. */
+  embersPerSecond: 14,
 };
 
 export const AUDIO = {
@@ -220,4 +224,53 @@ export const AUDIO = {
   engineMaxHz: 175,
   /** Number of "gears" the engine pitch cycles through over the speed range. */
   gears: 4,
+};
+
+/**
+ * Phase 3 campaign tuning: 3 stars per level (finish · beat targetTime · reach targetScore) and the
+ * total stars needed to unlock each level. Targets come from the sim pilots (tests/levelReport.ts):
+ * time ≈ plain-pilot time × 1.2 (no flips needed), score ≈ flip-pilot score × 0.8 (flips needed).
+ * Gates need at most 2 stars per earlier level, so flips are never required to progress.
+ */
+/**
+ * GLB bike (visual only; physics unchanged). Fitted at load so its axles sit on the physics axles.
+ * url '' = always use the procedural dirt bike. Credits: public/models/CREDITS.md.
+ */
+export const BIKE_MODEL = {
+  url: 'models/bike/naked-bike.glb',
+  /** The file holds two bikes: 'Group001' (recolourable panels) or 'Body_003' (lime). */
+  variant: 'Group001',
+  bodyMaterial: 'Mat_Body',
+  bodyColor: 0xc8102e,
+  /** Suspension lengths (m) the model's own pose matches: roughly standing sag. */
+  refLength: { rear: 0.52, front: 0.88 },
+  /** Fork triangles lower than this above the axle (m) slide with the wheel. */
+  forkCut: 0.42,
+  /** Wheel triangles further than this from the hub (m) are the tyre: replaced by a round one. */
+  tyreInner: 0.235,
+  /** Segments of the round tyre (the model's own is 16-sided and rolls with flat spots). */
+  tyreSegments: 48,
+  /** Max visual wheel turn per rendered frame (rad). Rims have ~14 spokes (25.7° apart): keep below half of that. */
+  maxSpinStep: 0.19,
+  /** Swingarm pivot = centre of the arm's vertices within this distance of its front end (m). */
+  pivotBand: 0.06,
+  /** Extra size multiplier on top of the axle fit. */
+  scale: 1,
+  /** Rider on this bike (bike-local m): hip rest point, grips and pegs (z = half width). */
+  rider: {
+    hip: { x: -0.2, y: 0.3 },
+    grip: { x: 0.22, y: 0.45, z: 0.36 },
+    peg: { x: -0.2, y: -0.12, z: 0.2 },
+  },
+};
+
+export const PROGRESSION = {
+  levels: {
+    canyon: { targetTime: 28.5, targetScore: 10000, starsToUnlock: 0 },
+    forest: { targetTime: 30, targetScore: 13500, starsToUnlock: 2 },
+    snow: { targetTime: 28, targetScore: 9500, starsToUnlock: 4 },
+    volcano: { targetTime: 29.5, targetScore: 9000, starsToUnlock: 6 },
+    coast: { targetTime: 29, targetScore: 8000, starsToUnlock: 8 },
+  },
+  storageKey: 'srx.progress.v1',
 };

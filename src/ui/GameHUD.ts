@@ -22,6 +22,11 @@ export class GameHUD {
   private lastSpeed = -1;
   private lastFlow = '';
   private lastLive = '';
+  private readonly tTime: HTMLElement;
+  private readonly tScore: HTMLElement;
+  private targetTime = Infinity;
+  private targetScore = Infinity;
+  private lastTargets = '';
 
   constructor(parent: HTMLElement) {
     this.el = document.createElement('div');
@@ -29,7 +34,7 @@ export class GameHUD {
     this.el.innerHTML = `
       <div class="hud-top-left">
         <div class="hud-chip"><span class="hud-label">LEVEL</span><span class="hud-level">1</span></div>
-        <div class="hud-chip"><span class="hud-label">TIME</span><span class="hud-time mono">0:00.0</span></div>
+        <div class="hud-chip"><span class="hud-label">TIME</span><span class="hud-time mono">0:00.0</span><span class="hud-target t-time mono" title="Time star"></span></div>
       </div>
       <div class="hud-top-right">
         <div class="hud-dist"><span class="hud-label">TO FINISH</span><span class="hud-dist-val mono">0 m</span></div>
@@ -38,7 +43,7 @@ export class GameHUD {
       <button class="hud-pause" aria-label="Pause"><span></span><span></span></button>
       <button class="hud-mute" aria-label="Mute sound" aria-pressed="false">${SPEAKER}</button>
       <div class="hud-flow">
-        <div class="flow-row"><span class="hud-label">FLOW</span><span class="flow-mult mono">×1</span><span class="flow-score mono">0</span></div>
+        <div class="flow-row"><span class="hud-label">FLOW</span><span class="flow-mult mono">×1</span><span class="flow-score mono">0</span><span class="hud-target t-score mono" title="Score star"></span></div>
         <div class="flow-bar"><div class="flow-fill"></div><div class="flow-min"></div></div>
         <div class="flow-hint"><kbd>Shift</kbd> nitro</div>
       </div>
@@ -69,6 +74,8 @@ export class GameHUD {
     this.scoreEl = q('.flow-score');
     this.tricksEl = q('.hud-tricks');
     this.liveEl = q('.hud-live');
+    this.tTime = q('.t-time');
+    this.tScore = q('.t-score');
     (q('.flow-min') as HTMLElement).style.left = `${(NITRO.minToStart / FLOW.max) * 100}%`;
     const len = this.speedArc.getTotalLength?.() || 255;
     this.speedArc.style.strokeDasharray = `${len}`;
@@ -82,6 +89,26 @@ export class GameHUD {
 
   setLevel(name: string, index: number) {
     this.levelVal.textContent = `${index} · ${name.toUpperCase()}`;
+  }
+
+  /** The level's star targets, shown under the timer and beside the score. */
+  setTargets(time: number, score: number) {
+    this.targetTime = time;
+    this.targetScore = score;
+    this.tTime.textContent = `★ ${formatTime(time)}`;
+    this.tScore.textContent = `★ ${score.toLocaleString('en-US')}`;
+    this.lastTargets = '';
+  }
+
+  /** Grey the time target once it's missed, light the score target once it's reached. */
+  updateTargets(time: number, score: number) {
+    const missed = time > this.targetTime;
+    const reached = score >= this.targetScore;
+    const key = `${missed}|${reached}`;
+    if (key === this.lastTargets) return;
+    this.lastTargets = key;
+    this.tTime.classList.toggle('missed', missed);
+    this.tScore.classList.toggle('done', reached);
   }
 
   update(speedKmh: number, remaining: number, progress: number, time: number, dt: number) {

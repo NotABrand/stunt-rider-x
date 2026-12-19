@@ -107,19 +107,29 @@ export class Rider {
    * @param lean +1 = leaning back, -1 = forward
    * @param compression average suspension compression (for a subtle knees-absorb bounce)
    */
+  /**
+   * Where the rider sits on the bike (bike-local): hip rest point, grips and pegs (z = half width).
+   * Defaults fit the procedural dirt bike; a GLB bike supplies its own (BikeView.riderFit).
+   */
+  fit: RiderFit = {
+    hip: { x: -0.24, y: 0.66 },
+    grip: { x: BIKE.front.mount.x - 0.08, y: BIKE.front.mount.y + 0.31, z: 0.33 },
+    peg: { x: -0.12, y: -0.15, z: 0.22 },
+  };
+
   updateRiding(lean: number, compression: number, airborne: boolean, dt: number) {
     this.lean = lerp(this.lean, lean, Math.min(1, dt * 8));
     this.bounce = lerp(this.bounce, compression, Math.min(1, dt * 12));
     const l = this.lean;
     // Hips move back when leaning back, forward and higher in attack position.
-    const hip = V(-0.24 - l * 0.17, 0.66 - this.bounce * 0.5 + (airborne ? 0.04 : 0) - Math.max(0, l) * 0.06, 0);
+    const f = this.fit;
+    const hip = V(f.hip.x - l * 0.17, f.hip.y - this.bounce * 0.5 + (airborne ? 0.04 : 0) - Math.max(0, l) * 0.06, 0);
     const torsoAng = 0.62 - l * 0.5; // radians from vertical, forward positive
     const shoulder = hip.clone().add(V(Math.sin(torsoAng) * 0.52, Math.cos(torsoAng) * 0.52, 0));
     const headPos = shoulder.clone().add(V(Math.sin(torsoAng - 0.35) * 0.27, Math.cos(torsoAng - 0.35) * 0.27, 0));
-    const grip = V(BIKE.front.mount.x - 0.08, BIKE.front.mount.y + 0.31, 0);
-    const peg = V(-0.12, -0.15, 0);
+    const { grip, peg } = f;
 
-    this.pose(hip, shoulder, headPos, torsoAng, [V(grip.x, grip.y, -0.33), V(grip.x, grip.y, 0.33)], [V(peg.x, peg.y, -0.22), V(peg.x, peg.y, 0.22)], V(1, 0.15, 0), V(-0.4, -0.6, 0), -0.25);
+    this.pose(hip, shoulder, headPos, torsoAng, [V(grip.x, grip.y, -grip.z), V(grip.x, grip.y, grip.z)], [V(peg.x, peg.y, -peg.z), V(peg.x, peg.y, peg.z)], V(1, 0.15, 0), V(-0.4, -0.6, 0), -0.25);
   }
 
   /** Limp, sprawled pose around the ragdoll body's centre (capsule along local Y). */
@@ -187,4 +197,10 @@ export class Rider {
   dispose() {
     disposeHierarchy(this.root);
   }
+}
+
+export interface RiderFit {
+  hip: { x: number; y: number };
+  grip: { x: number; y: number; z: number };
+  peg: { x: number; y: number; z: number };
 }

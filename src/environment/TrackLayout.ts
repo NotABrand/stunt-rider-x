@@ -30,7 +30,7 @@ export interface TrackLayout {
 }
 
 /** Fluent builder: describe a track as a sequence of features, the builder generates the profile. */
-class TrackBuilder {
+export class TrackBuilder {
   private pieces: TrackPiece[] = [];
   private gaps: Array<[number, number]> = [];
   private checkpoints: number[] = [];

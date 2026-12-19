@@ -3,15 +3,16 @@ import { TRACK } from '../config/gameConfig';
 import { clamp, lerp, smoothstep } from '../utils/math';
 import { createNoise2D } from '../utils/noise';
 import { groundBaseAt, type TrackLayout } from './TrackLayout';
-import { createRockTextures, createSandTextures } from './textures';
+import type { Theme } from '../config/themes';
+import { createGroundTextures, createRockTextures } from './textures';
 
 const SAMPLE = 0.5; // metres between corridor samples
-const CHASM_DEPTH = 32;
 
 /**
- * Height field for the desert canyon. Purely visual (the physics only uses the track colliders):
- * flat corridor that hugs the riding line, dunes, ravines under every gap, terraced canyon walls
- * and distant mountains.
+ * Height field for the land around the track. Purely visual (the physics only uses the track
+ * colliders): a flat corridor that hugs the riding line, a dip under every gap, and land shaped by
+ * the level's theme — terraced canyon walls, forested hills, jagged mountains, volcanic ridges or
+ * sea cliffs — plus distant mountains.
  */
 export class TerrainField {
   readonly x0: number;
@@ -21,8 +22,13 @@ export class TerrainField {
   private readonly chasm: Float32Array;
   private readonly noise = createNoise2D(7);
   private readonly noise2 = createNoise2D(19);
+  private readonly t: Theme['terrain'];
+  /** Coast only: sea surface height. */
+  readonly seaLevel: number;
 
-  constructor(layout: TrackLayout) {
+  constructor(layout: TrackLayout, theme: Theme) {
+    this.t = theme.terrain;
+    this.seaLevel = layout.minY - theme.terrain.fillBelow;
     this.x0 = layout.pieces[0].points[0].x - 400;
     this.x1 = layout.endX + 800;
     const n = Math.ceil((this.x1 - this.x0) / SAMPLE) + 1;
@@ -61,7 +67,7 @@ export class TerrainField {
     for (let i = 0; i < n; i++) chasmRaw[i] = isGap[i];
     this.chasm = boxBlur(dilate(chasmRaw, 2), 3);
     this.corridor = new Float32Array(n);
-    for (let i = 0; i < n; i++) this.corridor[i] = isGap[i] ? filled[i] - CHASM_DEPTH : raw[i];
+    for (let i = 0; i < n; i++) this.corridor[i] = isGap[i] ? filled[i] - this.t.gapDepth : raw[i];
   }
 
   private sample(arr: Float32Array, x: number) {
@@ -76,35 +82,82 @@ export class TerrainField {
     const base = this.sample(this.baseSmooth, x);
     const chasm = this.sample(this.chasm, x);
     const n = this.noise;
+    const n2 = this.noise2;
+    const mask = smoothstep(hw + 2, 28, az);
+    let h = base;
 
-    // Dunes and undulation
-    const duneMask = smoothstep(hw + 2, 28, az);
-    let h = base + n.fbm(x * 0.018, z * 0.022, 4) * 2.2 * duneMask + Math.max(0, n.noise(x * 0.05, z * 0.05)) * 0.6 * duneMask;
-
-    // Gentle berms either side of the track
-    h += smoothstep(hw + 0.5, hw + 3, az) * (1 - smoothstep(hw + 4, hw + 12, az)) * 0.5;
-
-    // Canyon walls: terraced sandstone rising from ~36-50 m out
-    const wallStart = 38 + n.noise(x * 0.006, z > 0 ? 3 : -3) * 10;
-    const wallT = smoothstep(wallStart, wallStart + 22, az);
-    if (wallT > 0) {
-      const top = 34 + this.noise2.fbm(x * 0.008, z * 0.01, 3) * 18;
-      let wall = Math.pow(wallT, 1.6) * top;
-      // terracing
-      const step = 7;
-      const q = Math.floor(wall / step) * step;
-      wall = lerp(wall, q + smoothstep(0.55, 1, (wall - q) / step) * step, 0.7);
-      h += wall;
+    switch (this.t.shape) {
+      case 'canyon': {
+        // Dunes and undulation
+        h += n.fbm(x * 0.018, z * 0.022, 4) * 2.2 * mask + Math.max(0, n.noise(x * 0.05, z * 0.05)) * 0.6 * mask;
+        h += berm(az, hw);
+        // Canyon walls: terraced sandstone rising from ~36-50 m out
+        const wallStart = 38 + n.noise(x * 0.006, z > 0 ? 3 : -3) * 10;
+        const wallT = smoothstep(wallStart, wallStart + 22, az);
+        if (wallT > 0) {
+          const top = 34 + n2.fbm(x * 0.008, z * 0.01, 3) * 18;
+          let wall = Math.pow(wallT, 1.6) * top;
+          // terracing
+          const step = 7;
+          const q = Math.floor(wall / step) * step;
+          wall = lerp(wall, q + smoothstep(0.55, 1, (wall - q) / step) * step, 0.7);
+          h += wall;
+        }
+        const far = smoothstep(140, 420, az);
+        if (far > 0) h += far * (60 + n2.fbm(x * 0.003, z * 0.004, 4) * 90);
+        break;
+      }
+      case 'hills': {
+        // Rolling meadow rising into forested hills.
+        h += n.fbm(x * 0.012, z * 0.016, 4) * 2.4 * mask + berm(az, hw);
+        h += smoothstep(14, 90, az) * (9 + n2.fbm(x * 0.007, z * 0.009, 3) * 12);
+        const far = smoothstep(160, 450, az);
+        if (far > 0) h += far * (45 + n2.fbm(x * 0.003, z * 0.004, 4) * 70);
+        break;
+      }
+      case 'mountains': {
+        // Snow drifts, then steep ridged peaks close to the track.
+        h += n.fbm(x * 0.02, z * 0.025, 3) * 1.3 * mask + berm(az, hw) * 0.6;
+        const wall = smoothstep(30 + n.noise(x * 0.008, z > 0 ? 5 : -5) * 8, 80, az);
+        if (wall > 0) h += Math.pow(wall, 1.3) * (32 + ridged(n2, x * 0.012, z * 0.012) * 48);
+        const far = smoothstep(120, 380, az);
+        if (far > 0) h += far * (110 + ridged(n2, x * 0.0035, z * 0.004) * 160);
+        break;
+      }
+      case 'volcanic': {
+        // Rough lava-rock ground, lumpy quarry walls, distant volcanic cones.
+        h += n.fbm(x * 0.03, z * 0.03, 4) * 1.7 * mask + berm(az, hw);
+        const wall = smoothstep(34, 64, az);
+        if (wall > 0) {
+          let w = wall * (20 + n2.fbm(x * 0.01, z * 0.012, 3) * 14);
+          w = Math.floor(w / 5) * 5 + smoothstep(0.4, 1, w / 5 - Math.floor(w / 5)) * 5; // benches cut by quarrying
+          h += w;
+        }
+        const far = smoothstep(150, 420, az);
+        if (far > 0) {
+          const cone = Math.max(0, 1 - Math.abs(((x * 0.0022 + 1000) % 1) - 0.5) * 4);
+          h += far * (55 + n2.fbm(x * 0.003, z * 0.004, 4) * 60 + cone * cone * 140);
+        }
+        break;
+      }
+      case 'cliffs': {
+        // Near side: grassy downs. Far side: clifftop meadow that drops into the sea.
+        h += n.fbm(x * 0.015, z * 0.02, 4) * 1.6 * mask + berm(az, hw);
+        if (z > 0) h += smoothstep(16, 100, az) * (7 + n2.fbm(x * 0.006, z * 0.008, 3) * 9);
+        else {
+          const edge = 24 + n.noise(x * 0.02, 7) * 5;
+          h = lerp(h, this.seaLevel - 9 + n2.noise(x * 0.05, z * 0.05) * 2, smoothstep(edge, edge + 5, az));
+        }
+        break;
+      }
     }
 
-    // Distant mountains
-    const far = smoothstep(140, 420, az);
-    if (far > 0) h += far * (60 + this.noise2.fbm(x * 0.003, z * 0.004, 4) * 90);
-
-    // Ravines under every gap, closing towards the canyon walls
+    // A dip under every gap (ravine / creek / crevasse / lava channel / sea inlet), closing off away from the track.
     if (chasm > 0) {
-      const ravine = chasm * (1 - smoothstep(14, 40, az)) * CHASM_DEPTH;
-      h -= ravine * (0.85 + n.noise(x * 0.2, z * 0.1) * 0.15);
+      const [w0, w1] = this.t.gapWidth;
+      const k = chasm * (1 - smoothstep(w0, w1, az));
+      if (this.t.shape === 'cliffs') h = lerp(h, Math.min(h, this.seaLevel - 7), k);
+      else h -= k * this.t.gapDepth * (0.85 + n.noise(x * 0.2, z * 0.1) * 0.15);
     }
 
     // Snap to the corridor directly under the riding line
@@ -113,6 +166,15 @@ export class TerrainField {
     return lerp(corr, h, w);
   }
 }
+
+/** Gentle berms either side of the track. */
+const berm = (az: number, hw: number) => smoothstep(hw + 0.5, hw + 3, az) * (1 - smoothstep(hw + 4, hw + 12, az)) * 0.5;
+
+/** Ridged noise in 0..1 (sharp crests). */
+const ridged = (n: ReturnType<typeof createNoise2D>, x: number, y: number) => {
+  const v = 1 - Math.abs(n.fbm(x, y, 4));
+  return v * v;
+};
 
 function boxBlur(src: Float32Array, radius: number) {
   const n = src.length;
@@ -167,7 +229,14 @@ function axisSamples(lo: number, hi: number, fineLo: number, fineHi: number, fin
   return [...before.reverse(), ...pts];
 }
 
-export function createTerrainMesh(field: TerrainField, layout: TrackLayout, anisotropy: number): THREE.Mesh {
+export interface TerrainMesh {
+  mesh: THREE.Mesh;
+  dispose(): void;
+}
+
+export function createTerrainMesh(field: TerrainField, layout: TrackLayout, theme: Theme, anisotropy: number): TerrainMesh {
+  const tc = theme.terrain.tint;
+  const rs = theme.terrain.rockSlope ?? [0.55, 1.2];
   const xs = axisSamples(field.x0, field.x1, layout.pieces[0].points[0].x - 60, layout.endX + 60, 1.25, 1.12);
   const zHalf: number[] = [0];
   for (let z = 0.75, s = 0.75; z < 900; z += s) {
@@ -197,11 +266,11 @@ export function createTerrainMesh(field: TerrainField, layout: TrackLayout, anis
       const sx = (h[j * nx + i1] - h[j * nx + i0]) / Math.max(0.01, xs[i1] - xs[i0]);
       const sz = (h[j1 * nx + i] - h[j0 * nx + i]) / Math.max(0.01, zs[j1] - zs[j0]);
       const slope = Math.hypot(sx, sz);
-      rock[k] = smoothstep(0.55, 1.2, slope);
+      rock[k] = smoothstep(rs[0], rs[1], slope);
       const t = 0.9 + tint.fbm(xs[i] * 0.01, zs[j] * 0.01, 3) * 0.12;
-      col[k * 3] = t;
-      col[k * 3 + 1] = t * 0.97;
-      col[k * 3 + 2] = t * 0.94;
+      col[k * 3] = t * tc[0];
+      col[k * 3 + 1] = t * tc[1];
+      col[k * 3 + 2] = t * tc[2];
     }
   }
   const idx = new Uint32Array((nx - 1) * (nz - 1) * 6);
@@ -230,8 +299,8 @@ export function createTerrainMesh(field: TerrainField, layout: TrackLayout, anis
   geo.computeVertexNormals();
   geo.computeBoundingSphere();
 
-  const sand = createSandTextures(anisotropy);
-  const rockTex = createRockTextures(anisotropy);
+  const sand = createGroundTextures(anisotropy, theme.terrain.ground);
+  const rockTex = createRockTextures(anisotropy, theme.terrain.rock, theme.terrain.rockBand);
   const mat = new THREE.MeshStandardMaterial({
     map: sand.map,
     vertexColors: true,
@@ -260,5 +329,15 @@ export function createTerrainMesh(field: TerrainField, layout: TrackLayout, anis
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
   mesh.name = 'terrain';
-  return mesh;
+  return {
+    mesh,
+    dispose() {
+      geo.dispose();
+      mat.dispose();
+      sand.map.dispose();
+      sand.normalMap.dispose();
+      rockTex.map.dispose();
+      rockTex.normalMap.dispose();
+    },
+  };
 }
