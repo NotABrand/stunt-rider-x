@@ -105,7 +105,7 @@ export class Screens {
       ? `<div class="controls-grid">
           <span>Left thumb</span><b>Lean back · lean forward (slide to switch)</b>
           <span>Right thumb</span><b>Brake · gas</b>
-          <span>JUMP (left)</span><b>Bunny hop, or swipe up on the right</b>
+          <span>JUMP (left)</span><b>Bunny hop · hold in the air for a body trick</b>
           <span>AUTO GAS</span><b>Throttle stays open, right thumb only brakes</b>
           <span>NITRO (right)</span><b>Hold to spend Flow on a speed boost</b>
         </div>`
@@ -114,7 +114,7 @@ export class Screens {
           <span><kbd>S</kbd><kbd>↓</kbd></span><b>Brake</b>
           <span><kbd>A</kbd><kbd>←</kbd></span><b>Lean back</b>
           <span><kbd>D</kbd><kbd>→</kbd></span><b>Lean forward</b>
-          <span><kbd>Space</kbd></span><b>Jump</b>
+          <span><kbd>Space</kbd></span><b>Jump · hold in the air for a body trick (lean picks it)</b>
           <span><kbd>Shift</kbd></span><b>Nitro (spends Flow)</b>
           <span><kbd>R</kbd></span><b>Restart</b>
           <span><kbd>Esc</kbd></span><b>Pause</b>
@@ -129,7 +129,7 @@ export class Screens {
         <div class="logo">STUNT RIDER <em>X</em></div>
         <div class="tagline">5 landscapes · 15 stars</div>
         ${controls}
-        <p class="muted tip"><b>Every trick is fuel.</b> Flips, wheelies and clean landings fill <b class="flow-word">FLOW</b> — burn it on <b class="nitro-word">NITRO</b>.<br>Land matching the slope for a PERFECT. A crash wipes your Flow.</p>
+        <p class="muted tip"><b>Every trick is fuel.</b> Tricks and clean landings fill <b class="flow-word">FLOW</b> — burn it on <b class="nitro-word">NITRO</b>.<br>Chain tricks for a <b class="combo-word">COMBO</b> bonus. Land matching the slope, back on the bike.</p>
         <button class="btn primary" data-act="start">PLAY <span class="key-hint">${isTouch ? '' : 'Enter'}</span></button>
         <button class="btn small ghost-btn" data-act="ghostcode">RACE A GHOST CODE</button>
         <p class="title-notice" role="status"></p>

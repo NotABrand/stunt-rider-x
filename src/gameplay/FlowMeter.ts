@@ -1,4 +1,4 @@
-import { FLOW, NITRO, STUNTS } from '../config/gameConfig';
+import { COMBO, FLOW, NITRO, STUNTS } from '../config/gameConfig';
 import type { TrickResult } from './StuntTracker';
 
 export interface ScoredTrick {
@@ -67,6 +67,13 @@ export class FlowMeter {
     }
     this.flow = Math.min(FLOW.max, this.flow + gain);
     return { trick, points, multiplier, multiplierUp };
+  }
+
+  /** A combo's bonus: straight to the score (not multiplied again), and a little Flow. */
+  addBonus(points: number) {
+    this.score += points;
+    this.sinceTrick = 0;
+    this.flow = Math.min(FLOW.max, this.flow + points * COMBO.flowPerPoint);
   }
 
   /** A landing that survived but was way off the slope. */

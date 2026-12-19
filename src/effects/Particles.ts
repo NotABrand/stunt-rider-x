@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { FX } from '../config/gameConfig';
 
 /**
  * Pooled CPU particles drawn as one THREE.Points per pool (one draw call each).
@@ -33,12 +34,13 @@ const VERT = /* glsl */ `
   attribute float aAlpha;
   attribute vec3 aColor;
   uniform float uHalfHeight;
+  uniform float uMaxSize;
   varying float vAlpha;
   varying vec3 vColor;
   void main() {
     vec4 mv = modelViewMatrix * vec4(position, 1.0);
     gl_Position = projectionMatrix * mv;
-    gl_PointSize = aSize * projectionMatrix[1][1] * uHalfHeight / max(0.1, -mv.z);
+    gl_PointSize = min(aSize * projectionMatrix[1][1] * uHalfHeight / max(0.1, -mv.z), uMaxSize);
     vAlpha = aAlpha;
     vColor = aColor;
   }`;
@@ -99,7 +101,7 @@ export class ParticlePool {
     this.mat = new THREE.ShaderMaterial({
       vertexShader: VERT,
       fragmentShader: FRAG,
-      uniforms: { uHalfHeight: { value: 400 }, uAdditive: { value: additive ? 1 : 0 } },
+      uniforms: { uHalfHeight: { value: 400 }, uMaxSize: { value: 800 * FX.maxSpriteScreen }, uAdditive: { value: additive ? 1 : 0 } },
       transparent: true,
       depthWrite: false,
       blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
@@ -112,6 +114,7 @@ export class ParticlePool {
   /** Drawing-buffer height / 2, so sizes are in world metres. */
   setViewportHeight(px: number) {
     this.mat.uniforms.uHalfHeight.value = px / 2;
+    this.mat.uniforms.uMaxSize.value = px * FX.maxSpriteScreen;
   }
 
   emit(e: Emit, n: number) {

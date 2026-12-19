@@ -6,6 +6,8 @@ export class MotorcycleController {
   readonly controls: BikeControls = { throttle: 0, brake: 0, pitch: 0, jump: false, boost: 0 };
   /** Nitro button held (Flow decides whether it actually fires). */
   nitroHeld = false;
+  /** JUMP held (in the air it is the body-trick button). */
+  trickHeld = false;
   private jumpQueued = false;
 
   constructor(private readonly input: InputManager) {}
@@ -23,6 +25,7 @@ export class MotorcycleController {
     const pitchTarget = (i.isHeld('leanBack') ? 1 : 0) - (i.isHeld('leanForward') ? 1 : 0);
     this.controls.pitch = rise(this.controls.pitch, pitchTarget, 9, 12);
     this.nitroHeld = i.isHeld('nitro');
+    this.trickHeld = i.isHeld('jump');
     if (i.consume('jump')) this.jumpQueued = true;
   }
 
@@ -38,5 +41,6 @@ export class MotorcycleController {
     this.controls.jump = this.jumpQueued = false;
     this.controls.boost = 0;
     this.nitroHeld = false;
+    this.trickHeld = false;
   }
 }
