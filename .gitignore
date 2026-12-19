@@ -6,4 +6,3 @@ dist-single
 *.zip
 .claude
 # .claude/settings.local.json
-CLAUDE.md
