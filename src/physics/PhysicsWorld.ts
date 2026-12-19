@@ -37,6 +37,7 @@ export class PhysicsWorld {
   readonly world: RAPIER.World;
   readonly R = RAPIER;
   private readonly groundBody: RAPIER.RigidBody;
+  private readonly groundColliders: RAPIER.Collider[] = [];
 
   constructor() {
     this.world = new RAPIER.World({ x: 0, y: PHYSICS.gravity, z: 0 });
@@ -53,7 +54,19 @@ export class PhysicsWorld {
     const desc = RAPIER.ColliderDesc.convexHull(points);
     if (!desc) return null;
     desc.setFriction(friction).setRestitution(0).setCollisionGroups(GROUPS.ground).setSolverGroups(GROUPS.ground);
-    return this.world.createCollider(desc, this.groundBody);
+    const c = this.world.createCollider(desc, this.groundBody);
+    this.groundColliders.push(c);
+    return c;
+  }
+
+  /** Remove every ground collider (level change). Bodies and their colliders are kept. */
+  clearGround() {
+    for (const c of this.groundColliders) this.world.removeCollider(c, false);
+    this.groundColliders.length = 0;
+  }
+
+  get groundCount() {
+    return this.groundColliders.length;
   }
 
   /** True if a sphere at `p` overlaps ground (or is within `radius` of it). */

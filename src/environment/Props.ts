@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { TRACK } from '../config/gameConfig';
+import type { PropSpec, Theme } from '../config/themes';
+import type { PropModels } from './PropModels';
 import { createNoise2D } from '../utils/noise';
 import { createRng } from '../utils/random';
 import type { TerrainField } from './Terrain';
@@ -16,90 +18,186 @@ export class Props {
   private readonly flags: THREE.Mesh[] = [];
   private time = 0;
 
-  constructor(layout: TrackLayout, field: TerrainField) {
+  constructor(layout: TrackLayout, field: TerrainField, theme: Theme, scale = 1, models?: PropModels) {
     this.group.name = 'props';
     const rng = createRng(1234);
     const hw = TRACK.width / 2;
-
-    // ---------- Rocks (3 shapes) ----------
-    const rockMat = new THREE.MeshStandardMaterial({ color: 0xa8714f, roughness: 0.93, flatShading: true });
-    this.disposables.push(rockMat);
-    const rockGeos = [0, 1, 2].map((s) => this.rockGeometry(s));
-    const perShape = 110;
-    const rockMeshes = rockGeos.map((g) => {
-      const m = new THREE.InstancedMesh(g, rockMat, perShape);
-      m.castShadow = true;
-      m.receiveShadow = true;
-      this.group.add(m);
-      return m;
-    });
     const dummy = new THREE.Object3D();
     const xMin = layout.pieces[0].points[0].x - 40;
     const xMax = layout.endX + 120;
-    for (let k = 0; k < rockMeshes.length; k++) {
-      let placed = 0;
-      for (let tries = 0; placed < perShape && tries < perShape * 20; tries++) {
-        const x = rng.range(xMin, xMax);
-        const side = rng.sign();
-        // more rocks near the canyon walls, a few scattered near the track
-        const z = side * (rng.next() < 0.3 ? rng.range(hw + 4, 18) : rng.range(18, 75));
-        if (Math.abs(z) < 16 && gapInfo(layout, x).inGap) continue;
-        const big = Math.abs(z) > 30 ? rng.range(1.5, 4.5) : rng.range(0.25, 1.3);
-        const y = field.height(x, z);
-        dummy.position.set(x, y - big * 0.25, z);
-        dummy.rotation.set(rng.range(0, 0.4), rng.range(0, Math.PI * 2), rng.range(0, 0.4));
-        dummy.scale.set(big * rng.range(0.8, 1.4), big * rng.range(0.6, 1.0), big * rng.range(0.8, 1.3));
-        dummy.updateMatrix();
-        rockMeshes[k].setMatrixAt(placed++, dummy.matrix);
+    const snowy = theme.id === 'snow';
+
+    if (models) this.disposables.push(models);
+    for (const s of theme.props) {
+      let spec: PropSpec = s;
+      if (s.kind === 'model') {
+        const files = (s.models ?? []).filter((u) => models?.parts.has(u));
+        if (files.length) {
+          this.placeModels(s, files, models!, Math.max(1, Math.round(s.count * scale)), layout, field, rng, xMin, xMax);
+          continue;
+        }
+        if (!s.fallback) continue;
+        spec = { ...s, kind: s.fallback, count: s.count * (s.models?.length ?? 1) };
       }
-      rockMeshes[k].count = placed;
-      rockMeshes[k].instanceMatrix.needsUpdate = true;
+      const count = Math.max(1, Math.round(spec.count * scale));
+      const side = () => spec.side ?? rng.sign();
+      switch (spec.kind) {
+        case 'rock': {
+          // 3 shapes; more rocks out by the walls, a few scattered near the track.
+          const rockMat = new THREE.MeshStandardMaterial({ color: spec.color, roughness: 0.93, flatShading: true });
+          this.disposables.push(rockMat);
+          const rockGeos = [0, 1, 2].map((sd) => this.rockGeometry(sd));
+          const near = Math.min(18, spec.zMax);
+          for (const g of rockGeos) {
+            const m = this.inst(g, rockMat, count, true);
+            let placed = 0;
+            for (let tries = 0; placed < count && tries < count * 20; tries++) {
+              const x = rng.range(xMin, xMax);
+              const sd = side();
+              const z = sd * (rng.next() < 0.3 ? rng.range(hw + 4, near) : rng.range(near, spec.zMax));
+              if (Math.abs(z) < 16 && gapInfo(layout, x).inGap) continue;
+              const big = Math.abs(z) > 30 ? rng.range(1.5, 4.5) : rng.range(0.25, 1.3);
+              const y = field.height(x, z);
+              dummy.position.set(x, y - big * 0.25, z);
+              dummy.rotation.set(rng.range(0, 0.4), rng.range(0, Math.PI * 2), rng.range(0, 0.4));
+              dummy.scale.set(big * rng.range(0.8, 1.4), big * rng.range(0.6, 1.0), big * rng.range(0.8, 1.3));
+              dummy.updateMatrix();
+              m.setMatrixAt(placed++, dummy.matrix);
+            }
+            m.count = placed;
+            m.instanceMatrix.needsUpdate = true;
+          }
+          break;
+        }
+        case 'cactus': {
+          const m = this.inst(this.own(this.cactusGeometry()), this.mat(spec.color, 0.8), count, true);
+          let nc = 0;
+          for (let tries = 0; nc < count && tries < count * 15; tries++) {
+            const x = rng.range(xMin, xMax);
+            const z = side() * rng.range(hw + spec.zMin, spec.zMax);
+            if (gapInfo(layout, x).inGap) continue;
+            const sc = rng.range(0.7, 1.4);
+            dummy.position.set(x, field.height(x, z) - 0.1, z);
+            dummy.rotation.set(0, rng.range(0, Math.PI * 2), 0);
+            dummy.scale.set(sc, sc * rng.range(0.85, 1.2), sc);
+            dummy.updateMatrix();
+            m.setMatrixAt(nc++, dummy.matrix);
+          }
+          m.count = nc;
+          break;
+        }
+        case 'shrub':
+        case 'mound':
+        case 'tuft': {
+          // Ground cover: dry shrubs / ferns, snow mounds, grass tufts.
+          const geo =
+            spec.kind === 'tuft' ? this.tuftGeometry() : spec.kind === 'mound' ? this.own(new THREE.IcosahedronGeometry(1, 1)) : this.own(new THREE.IcosahedronGeometry(0.5, 0));
+          const m = this.inst(geo, new THREE.MeshStandardMaterial({ color: spec.color, roughness: spec.kind === 'mound' ? 0.7 : 1, flatShading: spec.kind !== 'mound' }), count, false);
+          this.disposables.push(m.material as THREE.Material);
+          let ns = 0;
+          for (let tries = 0; ns < count && tries < count * 12; tries++) {
+            const x = rng.range(xMin, xMax);
+            const z = side() * rng.range(hw + spec.zMin, spec.zMax);
+            if (spec.kind === 'mound') {
+              const sc = rng.range(0.6, 2.4);
+              dummy.position.set(x, field.height(x, z) - sc * 0.15, z);
+              dummy.rotation.set(0, rng.range(0, 6), 0);
+              dummy.scale.set(sc * rng.range(1, 1.8), sc * 0.32, sc);
+            } else {
+              const sc = rng.range(0.35, 1.1);
+              dummy.position.set(x, field.height(x, z) + (spec.kind === 'tuft' ? 0 : sc * 0.15), z);
+              dummy.rotation.set(0, rng.range(0, 6), 0);
+              dummy.scale.set(sc, sc * (spec.kind === 'tuft' ? 1 : 0.6), sc);
+            }
+            dummy.updateMatrix();
+            m.setMatrixAt(ns++, dummy.matrix);
+          }
+          m.count = ns;
+          break;
+        }
+        case 'pine': {
+          const m = this.inst(this.pineGeometry(spec.color, snowy), this.vcMat(), count, true);
+          let n = 0;
+          for (let tries = 0; n < count && tries < count * 15; tries++) {
+            const x = rng.range(xMin, xMax);
+            const z = side() * rng.range(hw + spec.zMin, spec.zMax);
+            if (Math.abs(z) < 30 && gapInfo(layout, x).inGap) continue;
+            const sc = rng.range(0.75, 1.7) * (Math.abs(z) > 40 ? 1.3 : 1);
+            dummy.position.set(x, field.height(x, z) - 0.2, z);
+            dummy.rotation.set(0, rng.range(0, 6), 0);
+            dummy.scale.set(sc, sc * rng.range(0.9, 1.25), sc);
+            dummy.updateMatrix();
+            m.setMatrixAt(n++, dummy.matrix);
+          }
+          m.count = n;
+          break;
+        }
+        case 'log': {
+          const geo = this.own(new THREE.CylinderGeometry(0.24, 0.28, 3.2, 9));
+          geo.rotateZ(Math.PI / 2);
+          const m = this.inst(geo, this.mat(spec.color, 0.9), count, true);
+          let n = 0;
+          for (let tries = 0; n < count && tries < count * 15; tries++) {
+            const x = rng.range(xMin, xMax);
+            const z = side() * rng.range(hw + spec.zMin, spec.zMax);
+            if (gapInfo(layout, x).inGap) continue;
+            dummy.position.set(x, field.height(x, z) + 0.15, z);
+            dummy.rotation.set(0, rng.range(0, Math.PI), rng.range(-0.08, 0.08));
+            dummy.scale.setScalar(rng.range(0.7, 1.3));
+            dummy.updateMatrix();
+            m.setMatrixAt(n++, dummy.matrix);
+          }
+          m.count = n;
+          break;
+        }
+        case 'basalt':
+        case 'ember': {
+          const ember = spec.kind === 'ember';
+          const geo = ember ? this.own(new THREE.IcosahedronGeometry(0.35, 0)) : this.basaltGeometry();
+          const mat = ember
+            ? new THREE.MeshStandardMaterial({ color: 0x1a0c08, emissive: spec.color, emissiveIntensity: 2.2, roughness: 0.8, flatShading: true })
+            : new THREE.MeshStandardMaterial({ color: spec.color, roughness: 0.85, flatShading: true });
+          this.disposables.push(mat);
+          const m = this.inst(geo, mat, count, !ember);
+          let n = 0;
+          for (let tries = 0; n < count && tries < count * 15; tries++) {
+            const x = rng.range(xMin, xMax);
+            const z = side() * rng.range(hw + spec.zMin, spec.zMax);
+            if (Math.abs(z) < 20 && gapInfo(layout, x).inGap) continue;
+            const sc = ember ? rng.range(0.6, 1.6) : rng.range(0.8, 2.2);
+            dummy.position.set(x, field.height(x, z) - (ember ? 0.1 : 0.4), z);
+            dummy.rotation.set(0, rng.range(0, 6), 0);
+            dummy.scale.set(sc, sc * (ember ? 0.7 : rng.range(0.8, 1.5)), sc);
+            dummy.updateMatrix();
+            m.setMatrixAt(n++, dummy.matrix);
+          }
+          m.count = n;
+          break;
+        }
+        case 'seastack': {
+          const rockMat = this.mat(spec.color, 0.95, true);
+          const m = this.inst(this.rockGeometry(3), rockMat, count, false);
+          const [s0, s1] = spec.size ?? [5, 12];
+          for (let i = 0; i < count; i++) {
+            const x = rng.range(xMin, xMax);
+            const z = side() * rng.range(spec.zMin, spec.zMax);
+            const sc = rng.range(s0, s1);
+            dummy.position.set(x, field.seaLevel - 2, z);
+            dummy.rotation.set(0, rng.range(0, 6), 0);
+            dummy.scale.set(sc * rng.range(0.5, 0.8), sc * rng.range(1.4, 2.2), sc * rng.range(0.5, 0.8));
+            dummy.updateMatrix();
+            m.setMatrixAt(i, dummy.matrix);
+          }
+          break;
+        }
+      }
     }
-
-    // ---------- Saguaro cacti ----------
-    const cactusGeo = this.cactusGeometry();
-    const cactusMat = new THREE.MeshStandardMaterial({ color: 0x4f6b3a, roughness: 0.8 });
-    this.disposables.push(cactusGeo, cactusMat);
-    const cacti = new THREE.InstancedMesh(cactusGeo, cactusMat, 70);
-    cacti.castShadow = true;
-    let nc = 0;
-    for (let tries = 0; nc < 70 && tries < 1000; tries++) {
-      const x = rng.range(xMin, xMax);
-      const z = rng.sign() * rng.range(hw + 6, 40);
-      if (gapInfo(layout, x).inGap) continue;
-      const s = rng.range(0.7, 1.4);
-      dummy.position.set(x, field.height(x, z) - 0.1, z);
-      dummy.rotation.set(0, rng.range(0, Math.PI * 2), 0);
-      dummy.scale.set(s, s * rng.range(0.85, 1.2), s);
-      dummy.updateMatrix();
-      cacti.setMatrixAt(nc++, dummy.matrix);
-    }
-    cacti.count = nc;
-    this.group.add(cacti);
-
-    // ---------- Dry shrubs ----------
-    const shrubGeo = new THREE.IcosahedronGeometry(0.5, 0);
-    const shrubMat = new THREE.MeshStandardMaterial({ color: 0x7d6b3e, roughness: 1, flatShading: true });
-    this.disposables.push(shrubGeo, shrubMat);
-    const shrubs = new THREE.InstancedMesh(shrubGeo, shrubMat, 260);
-    let ns = 0;
-    for (let tries = 0; ns < 260 && tries < 3000; tries++) {
-      const x = rng.range(xMin, xMax);
-      const z = rng.sign() * rng.range(hw + 1.5, 45);
-      const s = rng.range(0.35, 1.1);
-      dummy.position.set(x, field.height(x, z) + s * 0.15, z);
-      dummy.rotation.set(0, rng.range(0, 6), 0);
-      dummy.scale.set(s, s * 0.6, s);
-      dummy.updateMatrix();
-      shrubs.setMatrixAt(ns++, dummy.matrix);
-    }
-    shrubs.count = ns;
-    this.group.add(shrubs);
 
     // ---------- Tyre stacks beside every take-off & landing ----------
     const tyreGeo = new THREE.TorusGeometry(0.36, 0.14, 8, 16);
     tyreGeo.rotateX(Math.PI / 2);
     const tyreMat = new THREE.MeshStandardMaterial({ color: 0x1b1b1d, roughness: 0.85 });
+    const tyreRng = rng;
     this.disposables.push(tyreGeo, tyreMat);
     const tyrePositions: THREE.Vector3[] = [];
     for (const [a, b] of layout.gaps) {
@@ -107,8 +205,8 @@ export class Props {
         for (const side of [-1, 1]) {
           const z = side * (hw + 1.1);
           const baseY = field.height(gx, z);
-          const stack = 3 + Math.floor(rng.next() * 2);
-          for (let i = 0; i < stack; i++) tyrePositions.push(new THREE.Vector3(gx + rng.range(-0.05, 0.05), baseY + 0.14 + i * 0.27, z));
+          const stack = 3 + Math.floor(tyreRng.next() * 2);
+          for (let i = 0; i < stack; i++) tyrePositions.push(new THREE.Vector3(gx + tyreRng.range(-0.05, 0.05), baseY + 0.14 + i * 0.27, z));
         }
       }
     }
@@ -183,6 +281,139 @@ export class Props {
     banner.castShadow = true;
     g.add(banner);
     this.group.add(g);
+  }
+
+  /** GLB props: one InstancedMesh per file part, placed like the procedural scenery. */
+  private placeModels(spec: PropSpec, files: string[], models: PropModels, count: number, layout: TrackLayout, field: TerrainField, rng: ReturnType<typeof createRng>, xMin: number, xMax: number) {
+    const hw = TRACK.width / 2;
+    const [s0, s1] = spec.size ?? [0.8, 1.2];
+    const dummy = new THREE.Object3D();
+    for (const url of files) {
+      const parts = models.parts.get(url)!;
+      const meshes = parts.map((p) => this.inst(p.geometry, p.material, count, !!spec.shadow));
+      let n = 0;
+      for (let tries = 0; n < count && tries < count * 15; tries++) {
+        const x = rng.range(xMin, xMax);
+        const z = (spec.side ?? rng.sign()) * rng.range(hw + spec.zMin, spec.zMax);
+        if (Math.abs(z) < 30 && gapInfo(layout, x).inGap) continue;
+        const sc = rng.range(s0, s1);
+        dummy.position.set(x, field.height(x, z) - 0.1 * sc, z);
+        dummy.rotation.set(0, rng.range(0, Math.PI * 2), 0);
+        dummy.scale.setScalar(sc);
+        dummy.updateMatrix();
+        for (const m of meshes) m.setMatrixAt(n, dummy.matrix);
+        n++;
+      }
+      for (const m of meshes) {
+        m.count = n;
+        m.instanceMatrix.needsUpdate = true;
+        m.computeBoundingSphere();
+      }
+    }
+  }
+
+  /** Instanced mesh added to the group. */
+  private inst(geo: THREE.BufferGeometry, mat: THREE.Material, count: number, cast: boolean) {
+    const m = new THREE.InstancedMesh(geo, mat, count);
+    m.castShadow = cast;
+    m.receiveShadow = true;
+    this.group.add(m);
+    return m;
+  }
+
+  private own<T extends { dispose(): void }>(x: T): T {
+    this.disposables.push(x);
+    return x;
+  }
+
+  private mat(color: number, roughness: number, flat = false) {
+    return this.own(new THREE.MeshStandardMaterial({ color, roughness, flatShading: flat }));
+  }
+
+  private vcMat() {
+    return this.own(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, flatShading: true }));
+  }
+
+  /** Pine: trunk + three stacked cones, coloured per vertex (optional snow on the tiers). */
+  private pineGeometry(foliage: number, snow: boolean) {
+    const parts: THREE.BufferGeometry[] = [];
+    const paint = (g: THREE.BufferGeometry, c: THREE.Color, top?: THREE.Color, topFrom = 1) => {
+      const ng = g.toNonIndexed();
+      g.dispose();
+      const pos = ng.attributes.position;
+      const col = new Float32Array(pos.count * 3);
+      let ymax = -Infinity;
+      let ymin = Infinity;
+      for (let i = 0; i < pos.count; i++) {
+        ymax = Math.max(ymax, pos.getY(i));
+        ymin = Math.min(ymin, pos.getY(i));
+      }
+      for (let i = 0; i < pos.count; i++) {
+        const t = (pos.getY(i) - ymin) / Math.max(1e-6, ymax - ymin);
+        const cc = top && t >= topFrom ? top : c;
+        col.set([cc.r, cc.g, cc.b], i * 3);
+      }
+      ng.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      return ng;
+    };
+    const bark = new THREE.Color(0x4a3222);
+    const green = new THREE.Color(foliage);
+    const white = new THREE.Color(0xf4f7fb);
+    const trunk = new THREE.CylinderGeometry(0.14, 0.22, 1.6, 6);
+    trunk.translate(0, 0.8, 0);
+    parts.push(paint(trunk, bark));
+    const tiers: Array<[number, number, number]> = [
+      [1.5, 2.4, 1.3],
+      [1.15, 2.0, 2.5],
+      [0.8, 1.7, 3.5],
+    ];
+    for (const [r, h, y] of tiers) {
+      const cone = new THREE.ConeGeometry(r, h, 7);
+      cone.translate(0, y + h / 2 - 0.3, 0);
+      parts.push(paint(cone, green, snow ? white : undefined, 0.45));
+    }
+    const merged = mergeGeometries(parts)!;
+    parts.forEach((p) => p.dispose());
+    merged.computeVertexNormals();
+    return this.own(merged);
+  }
+
+  /** Cluster of hexagonal basalt columns. */
+  private basaltGeometry() {
+    const parts: THREE.BufferGeometry[] = [];
+    const cols: Array<[number, number, number]> = [
+      [0, 0, 2.4],
+      [0.62, 0.2, 1.8],
+      [-0.55, 0.3, 2.0],
+      [0.15, -0.6, 1.4],
+      [-0.3, -0.5, 2.8],
+    ];
+    for (const [x, z, h] of cols) {
+      const c = new THREE.CylinderGeometry(0.34, 0.36, h, 6);
+      c.translate(x, h / 2, z);
+      parts.push(c.toNonIndexed());
+      c.dispose();
+    }
+    const merged = mergeGeometries(parts)!;
+    parts.forEach((p) => p.dispose());
+    merged.computeVertexNormals();
+    return this.own(merged);
+  }
+
+  /** Grass tuft: a few thin blades. */
+  private tuftGeometry() {
+    const parts: THREE.BufferGeometry[] = [];
+    for (let i = 0; i < 4; i++) {
+      const c = new THREE.ConeGeometry(0.06, 0.55 + i * 0.08, 4);
+      c.rotateZ((i - 1.5) * 0.25);
+      c.translate((i - 1.5) * 0.07, 0.27, (i % 2) * 0.06);
+      parts.push(c.toNonIndexed());
+      c.dispose();
+    }
+    const merged = mergeGeometries(parts)!;
+    parts.forEach((p) => p.dispose());
+    merged.computeVertexNormals();
+    return this.own(merged);
   }
 
   private rockGeometry(seed: number) {

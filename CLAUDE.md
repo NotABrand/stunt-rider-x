@@ -8,7 +8,8 @@ History, decisions and the agreed USP: `PROGRESS.md` (repo root). Note: `docs/MA
 - **Phase 1 (core prototype): done and tested.** One level, *Canyon Run* (desert canyon).
 - Mobile touch controls were reworked after user feedback (see PROGRESS.md).
 - **Phase 2 (stunts & game feel, "Every trick is fuel"): built and tested** — trick detection, landing grades, Flow meter + multiplier + nitro, score, particles, camera stunt moves, slow-mo, Web Audio sound. Awaiting the user's own play-test (esp. on a real phone, and the sound).
-- **Next: Phase 3** (per the brief) once Phase 2 is signed off. Phase 4 = "beat my ghost" links (physics + Flow are deterministic: test 13).
+- **Phase 3 (levels & progression): built and tested on branch `phase-3`** — 5 levels / 5 landscapes, 3 stars each (finish, target time, target score), star gates 0/2/4/6/8, saved progress, level select + intro + finish screens. Awaiting user play-test.
+- **Next: Phase 4** = "beat my ghost" links (physics + Flow are deterministic: test 13).
 
 ## Commands
 ```bash
@@ -31,28 +32,33 @@ Definition of done for any change: `typecheck` clean, `test:sim` all PASS, `buil
 | Path | Role |
 |---|---|
 | `config/gameConfig.ts` | ALL tuning: PHYSICS, BIKE, CAMERA, RENDER (incl. mobile settings), TRACK, STUNTS, FLOW, NITRO, FEEL, FX, AUDIO |
-| `core/Game.ts` | Orchestrator + state machine (`title/playing/paused/crashed/finished`); moves data between systems. Exposes `window.__srx` for tests (`debugStep`, `debugInfo`, `stopLoop`, `resetBikeAt`) |
+| `core/Game.ts` | Orchestrator + state machine (`title/playing/paused/crashed/finished`; level select + intro run in `title`); `buildLevel`/`disposeLevel`/`loadLevel(id)` swap levels without reload. Exposes `window.__srx` for tests (`debugStep`, `debugInfo`, `stopLoop`, `resetBikeAt`, `loadLevel`, `progress`) |
 | `core/GameLoop.ts` | Fixed 120 Hz physics step + render interpolation (max 8 steps/frame); `timeScale` for slow-mo (still fixed steps → deterministic) |
 | `core/SceneManager.ts` | Renderer, Sky + PMREM env map, sun with bike-following shadow camera, fog |
 | `physics/PhysicsWorld.ts` | Rapier world, collision groups (`GROUPS`), `pointTouchesGround` |
 | `physics/TrackColliders.ts` | One convex prism collider per track-profile segment |
 | `motorcycle/MotorcyclePhysics.ts` | **The bike sim** (see below). No Three.js imports |
 | `motorcycle/MotorcycleController.ts` | Input → smoothed `BikeControls {throttle, brake, pitch, jump}` |
-| `motorcycle/Motorcycle.ts` | Procedural dirt-bike mesh; wheels/fork/swingarm/shock follow physics |
+| `motorcycle/Motorcycle.ts` | Procedural dirt-bike mesh (fallback bike); wheels/fork/swingarm/shock follow physics |
+| `motorcycle/ModelBike.ts` | GLB naked bike (`BIKE_MODEL` in gameConfig), fitted at load so its axles sit on the physics axles; swingarm, fork lowers, wheels animate. `BikeView` interface + `riderFit` (rider hip/grips/pegs). Falls back to `Motorcycle` if it can't load |
 | `motorcycle/Rider.ts` | Procedural rider, 2-bone IK (hands on grips, feet on pegs), lean pose, ragdoll pose |
 | `motorcycle/RiderRagdoll.ts` | Thrown rider = one capsule rigid body (z-locked) |
 | `environment/TrackLayout.ts` | Pure-data level + fluent `TrackBuilder` (`flat/slope/rollers/kicker/deck/landing/gap/checkpoint`); `surfaceAt`, `groundBaseAt` |
 | `environment/Terrain.ts` | Visual-only height field (corridor, dunes, ravines under gaps, terraced canyon walls, mountains) + sand/rock shader blend |
 | `environment/Track.ts`, `Props.ts`, `textures.ts` | Road/ramp/cliff meshes; instanced rocks/cacti/shrubs/tyres, gates, flags; procedural canvas textures + normal maps |
 | `camera/FollowCamera.ts` | 3/4 rear chase cam: speed pull-back & FOV, air lift, shake (trauma), terrain clamp, `frameLift` (raises bike in frame on touch), portrait pull-back; stunt moves: widens while flipping, nitro FOV push, `kick()` on perfect landing |
-| `gameplay/LevelManager.ts` | Timer, checkpoints, finish, crash count, best time (localStorage `srx.best.<level>`, the main record) + best score (`srx.bestScore.<level>`) |
+| `config/themes.ts` | Landscapes as data (`THEMES`): sky/sun/fog/lights, terrain shape, colours, ramp style, props, gap fill, dust, embers |
+| `gameplay/Levels.ts` | `LEVELS` registry: id, order, name, theme, blurb, track builder (`environment/tracks.ts` for levels 2–5) |
+| `gameplay/Progress.ts` | Stars/bests/unlocks, one key `srx.progress.v1` (migrates old `srx.best.*` keys), injectable store for tests. Targets + gates in `PROGRESSION` (gameConfig) |
+| `gameplay/LevelManager.ts` | Timer, checkpoints, finish, crash count (records live in Progress) |
 | `input/InputManager.ts` | Rebindable keyboard (`DEFAULT_BINDINGS`), virtual presses with per-action counts (`pressVirtual/releaseVirtual`), `autoAccelerate` |
 | `ui/GameHUD.ts`, `ui/Screens.ts`, `ui/TouchControls.ts` | HUD, overlays (loading/title/pause/crash/finish/error), touch UI |
 | `gameplay/StuntTracker.ts` | Pure trick detection, stepped per physics step: air rotation → flips, air/big air, wheelie/stoppie; landing grade (perfect/good/sketchy) from `landed.angleError`; air tricks held pending until `landingSettleTime`, lost on crash |
 | `gameplay/FlowMeter.ts` | Pure Flow/score: tricks fill Flow, clean landings in a row raise the ×multiplier (max ×4), sketchy drains + resets, crash wipes; `step(dt, nitroHeld)` → boost 0..1 |
 | `effects/Particles.ts` | Pooled CPU particles (`THREE.Points`, one draw call per pool): dust + glow (nitro flame, sparks). Visual only |
 | `audio/AudioManager.ts` | Synthesised Web Audio (no files): engine (gear pitch), wind, nitro hiss, landing thud, crash, trick chimes. Unlocks on first gesture; mute in localStorage `srx.muted` |
-| `tests/physicsSim.ts` | 24 headless checks: Phase 1 physics (rest/sag, accel, braking, wheelie, hop, backflip, autopilot run, crash, fall) + Phase 2 (landed backflip graded, Flow fill, wheelie, Flow rules, nitro speed, crash loses trick, determinism) |
+| `tests/physicsSim.ts` | 41 headless checks: Phase 1 physics, Phase 2 stunts/Flow/nitro/determinism, Phase 3 (every level finished without flips inside the time target, score target needs flips and is reachable, gates, progress rules) |
+| `tests/pilots.ts`, `tests/levelReport.ts` | Automatic riders (plain / flip) shared by tests; report script prints per-level times + scores for tuning targets |
 
 ## Physics model (don't break these invariants)
 - Track is a 2D profile along +X extruded in Z (2.5D, Trials-style). **No left/right steering by design.**
@@ -71,11 +77,11 @@ Keyboard: W/↑ gas, S/↓ brake, A/← lean back (nose up), D/→ lean forward,
 Touch (user-requested layout — keep it): big bottom thumb zones; **left zone = lean back | lean forward**, **right zone = brake | gas** (finger x-position picks the action, slide to switch, multi-touch); **JUMP button on the LEFT** above the lean pads (user asked for this); swipe up fast on the right zone also jumps; **AUTO GAS** toggle top-centre (localStorage `srx.autoGas`); **NITRO button on the RIGHT** above the gas zone (mirrors JUMP; its ring shows Flow). Flow meter sits under AUTO GAS on touch. Touch UI shows only on coarse-pointer devices or after a real touch.
 
 ## Conventions
-- Assets are procedural (no external files yet). If adding GLB/textures later, verify licence + URL, keep them swappable.
+- Assets are procedural, plus GLB scenery in `public/models/` (Pine Valley: Quaternius MegaKit, CC0) and the GLB bike `public/models/bike/naked-bike.glb` (Sidra, **CC BY 4.0: keep the title-screen credit** `.credits` in `ui/Screens.ts`). A theme prop of kind `'model'` lists GLB files + a procedural `fallback` (used when files can't load, e.g. `build:single`); loaded per level by `environment/PropModels.ts`. Every model file must be listed with source + licence in `public/models/CREDITS.md`. Convert with `npx @gltf-transform/cli` (512 px WebP textures). Watch triangles: GLB trees are ~3k tris each.
 - Dispose geometries/materials/textures you create (`disposeHierarchy` in `motorcycle/parts.ts`).
 - Instanced meshes for repeated props; few shadow casters.
 - Headless browser testing: Playwright + `/usr/bin/google-chrome` with swiftshader works but renders at ~1 fps — stop the loop (`__srx.stopLoop()`) and drive with `__srx.debugStep(frames, ms, held)` (`held` also takes `nitro`). `debugInfo()` includes flow/multiplier/score/tricks/fx.
 - `.claude/launch.json` has a dev-server config and an attach-only config for a Vite server already running on :5173 (Vite refuses a second dev server for the same project).
 
 ## Known limitations
-Sound is simple synthesis (no recorded samples). Single-body ragdoll. Still one level. Every clean jump (even plain AIR) counts toward the multiplier — tune `FLOW.landingsPerStep` if ×4 comes too easily. Bundle ~5 MB (Rapier WASM inlined by the compat build) → Phase 6 should split/lazy-load. 60 FPS not yet verified on real hardware.
+Sound is simple synthesis (no recorded samples). Single-body ragdoll. Star targets tuned on sim pilots, not humans. Every clean jump (even plain AIR) counts toward the multiplier — tune `FLOW.landingsPerStep` if ×4 comes too easily. Bundle ~5 MB (Rapier WASM inlined by the compat build) → Phase 6 should split/lazy-load. 60 FPS not yet verified on real hardware.

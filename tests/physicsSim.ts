@@ -358,5 +358,63 @@ function levelToLanding(b: MotorcyclePhysics, gain = 2.5): number {
   check('deterministic for the same inputs', a === b, a === b ? 'bit-identical end pose' : `${a} vs ${b}`);
 }
 
+// ---------------------------------------------------------------- Phase 3: levels & progression
+{
+  const { LEVELS } = await import('../src/gameplay/Levels');
+  const { Progress, targetsFor } = await import('../src/gameplay/Progress');
+  const { makeFlipPilot, plainPilot, rideLevel } = await import('./pilots');
+  const { PROGRESSION } = await import('../src/config/gameConfig');
+
+  // 15-17. Every level: finishable and time star reachable WITHOUT flips; score star needs flips and is reachable with them.
+  for (const l of LEVELS) {
+    const layout = l.build();
+    const t = targetsFor(l.id);
+    const plain = rideLevel(layout, plainPilot);
+    check(`${l.name}: finished without flips`, plain.finished, plain.finished ? `${plain.time.toFixed(1)} s` : `crash ${plain.crashed} at x=${plain.x.toFixed(0)}`);
+    check(`${l.name}: time star without flips`, plain.finished && plain.time <= t.targetTime, `${plain.time.toFixed(1)} s ≤ ${t.targetTime} s`);
+    const flip = rideLevel(layout, makeFlipPilot());
+    const flips = flip.tricks.filter((x) => x.parts.some((p) => p.name.includes('FLIP'))).length;
+    check(`${l.name}: score star needs flips, reachable with them`, flip.finished && flip.score >= t.targetScore && plain.score < t.targetScore, `no flips ${plain.score}, ${flips} flips ${flip.score}, target ${t.targetScore}`);
+  }
+
+  // 18. Gates never need the score star: 2 stars per earlier level unlocks every level, in order.
+  {
+    const ok = LEVELS.every((l, i) => PROGRESSION.levels[l.id].starsToUnlock <= 2 * i) && PROGRESSION.levels[LEVELS[0].id].starsToUnlock === 0;
+    check('gates passable with finish + time stars', ok, LEVELS.map((l) => PROGRESSION.levels[l.id].starsToUnlock).join(' / '));
+  }
+
+  // 19. Progress: stars persist once earned, bests kept, unlocks, survives reload / corrupt data / legacy keys.
+  {
+    const mem = () => {
+      const m = new Map<string, string>();
+      return { m, getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) };
+    };
+    const st = mem();
+    const p = new Progress(st);
+    const errs: string[] = [];
+    if (p.isUnlocked('forest')) errs.push('forest unlocked at start');
+    const c = targetsFor('canyon');
+    const r1 = p.finish('canyon', c.targetTime - 1, c.targetScore - 1); // finish + time
+    if (p.starCount('canyon') !== 2 || !r1.unlocked.includes('forest')) errs.push('2 stars should unlock forest');
+    p.finish('canyon', c.targetTime + 5, c.targetScore + 1); // slow, high score
+    const rec = p.record('canyon');
+    if (p.starCount('canyon') !== 3) errs.push('stars not kept across runs');
+    if (rec.bestTime !== c.targetTime - 1 || rec.bestScore !== c.targetScore + 1) errs.push('bests wrong');
+    const reloaded = new Progress(st);
+    if (reloaded.totalStars !== 3 || reloaded.record('canyon').bestTime !== c.targetTime - 1) errs.push('not persisted');
+    const bad = mem();
+    bad.m.set(PROGRESSION.storageKey, '{not json');
+    if (new Progress(bad).totalStars !== 0) errs.push('corrupt save not handled');
+    bad.m.set(PROGRESSION.storageKey, JSON.stringify({ v: 1, levels: { canyon: { stars: 'x', bestTime: -4, bestScore: 'NaN' } } }));
+    if (new Progress(bad).record('canyon').bestTime !== null) errs.push('bad fields not rejected');
+    const legacy = mem();
+    legacy.m.set('srx.best.Canyon Run', String(c.targetTime - 2));
+    legacy.m.set('srx.bestScore.Canyon Run', '500');
+    const lp = new Progress(legacy);
+    if (lp.starCount('canyon') !== 2 || lp.record('canyon').bestScore !== 500 || legacy.m.has('srx.best.Canyon Run')) errs.push('legacy migration');
+    check('progress rules + saving', errs.length === 0, errs.join('; ') || 'stars kept, bests, unlock, reload, corrupt, legacy keys');
+  }
+}
+
 console.log(failures ? `\n${failures} check(s) failed` : '\nAll physics checks passed');
 process.exit(failures ? 1 : 0);

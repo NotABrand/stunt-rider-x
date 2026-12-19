@@ -1,8 +1,8 @@
 import type { TrackLayout } from '../environment/TrackLayout';
 
 /**
- * Run bookkeeping for one level: timer, checkpoints, finish, crash count, best time.
- * No rendering or physics here.
+ * Run bookkeeping for one level: timer, checkpoints, finish, crash count.
+ * Records (stars, bests) are kept by Progress. No rendering or physics here.
  */
 export class LevelManager {
   time = 0;
@@ -10,13 +10,7 @@ export class LevelManager {
   totalAir = 0;
   lastCheckpoint: number | null = null;
   finished = false;
-  private readonly storageKey: string;
-  private readonly scoreKey: string;
-
-  constructor(readonly layout: TrackLayout, readonly index: number) {
-    this.storageKey = `srx.best.${layout.name}`;
-    this.scoreKey = `srx.bestScore.${layout.name}`;
-  }
+  constructor(readonly layout: TrackLayout, readonly index: number) {}
 
   get length() {
     return this.layout.finishX - this.layout.startX;
@@ -52,37 +46,5 @@ export class LevelManager {
       }
     }
     return null;
-  }
-
-  /** Saves and returns the best time (the main record), and whether this run beat it. */
-  commitBest(): { best: number; isNew: boolean } {
-    let best = this.time;
-    let isNew = true;
-    try {
-      const prev = Number(localStorage.getItem(this.storageKey));
-      if (prev > 0) {
-        isNew = this.time < prev;
-        best = Math.min(prev, this.time);
-      }
-      localStorage.setItem(this.storageKey, String(best));
-    } catch {
-      /* storage unavailable (private mode / sandbox) */
-    }
-    return { best, isNew };
-  }
-
-  /** Saves and returns the best stunt score (kept alongside the best time). */
-  commitBestScore(score: number): { best: number; isNew: boolean } {
-    let best = score;
-    let isNew = score > 0;
-    try {
-      const prev = Number(localStorage.getItem(this.scoreKey)) || 0;
-      isNew = score > prev;
-      best = Math.max(prev, score);
-      localStorage.setItem(this.scoreKey, String(best));
-    } catch {
-      /* storage unavailable */
-    }
-    return { best, isNew };
   }
 }

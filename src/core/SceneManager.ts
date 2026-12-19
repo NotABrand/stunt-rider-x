@@ -1,9 +1,11 @@
 import * as THREE from 'three';
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import { RENDER } from '../config/gameConfig';
+import type { Theme } from '../config/themes';
 
 /**
- * Owns the renderer, scene, sky, image-based lighting and the sun.
+ * Owns the renderer, scene, sky, image-based lighting and the sun. `applyTheme` sets them up for a
+ * level's landscape (sun angle and colour, sky, fog, ambient light, reflections).
  * The sun's shadow camera follows the bike so a small, sharp shadow map covers the action.
  */
 export class SceneManager {
@@ -12,6 +14,7 @@ export class SceneManager {
   readonly sun: THREE.DirectionalLight;
   readonly sunDir = new THREE.Vector3();
   private readonly sky: Sky;
+  private readonly hemi: THREE.HemisphereLight;
   private envTarget: THREE.WebGLRenderTarget | null = null;
   private readonly shadowSize: number;
 
@@ -27,53 +30,13 @@ export class SceneManager {
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     container.appendChild(this.renderer.domElement);
 
-    // Late-afternoon desert sun.
-    // Sun ahead of the camera and on its side of the track, so the visible side of the bike is lit.
-    const elevation = THREE.MathUtils.degToRad(24);
-    this.sunDir.set(0.55, Math.sin(elevation), 0.62).normalize();
-
     this.sky = new Sky();
     this.sky.scale.setScalar(4500);
-    const u = this.sky.material.uniforms;
-    u.turbidity.value = 6;
-    u.rayleigh.value = 1.6;
-    u.mieCoefficient.value = 0.006;
-    u.mieDirectionalG.value = 0.86;
-    u.sunPosition.value.copy(this.sunDir).multiplyScalar(4000);
-    if (u.cloudCoverage) u.cloudCoverage.value = 0.32;
-    if (u.cloudDensity) u.cloudDensity.value = 0.35;
     this.scene.add(this.sky);
-
-    this.scene.fog = new THREE.FogExp2(0xe3c7a4, RENDER.fogDensity);
-
-    // Image-based lighting from the sky for metals and clear-coat paint.
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const envScene = new THREE.Scene();
-    const envSky = new Sky();
-    envSky.scale.setScalar(4500);
-    Object.assign(envSky.material.uniforms.turbidity, { value: 6 });
-    envSky.material.uniforms.rayleigh.value = 1.6;
-    envSky.material.uniforms.sunPosition.value.copy(this.sunDir).multiplyScalar(4000);
-    if (envSky.material.uniforms.cloudCoverage) envSky.material.uniforms.cloudCoverage.value = 0;
-    envScene.add(envSky);
-    // Warm ground bounce in the environment map.
-    const ground = new THREE.Mesh(new THREE.PlaneGeometry(9000, 9000), new THREE.MeshBasicMaterial({ color: 0x8a6440 }));
-    ground.rotation.x = -Math.PI / 2;
-    ground.position.y = -10;
-    envScene.add(ground);
-    this.envTarget = pmrem.fromScene(envScene, 0.02);
-    this.scene.environment = this.envTarget.texture;
-    this.scene.environmentIntensity = 0.55;
-    ground.geometry.dispose();
-    (ground.material as THREE.Material).dispose();
-    envSky.geometry.dispose();
-    envSky.material.dispose();
-    pmrem.dispose();
-
-    const hemi = new THREE.HemisphereLight(0xb8d4ff, 0x8a5a32, 0.45);
-    this.scene.add(hemi);
-
-    this.sun = new THREE.DirectionalLight(0xffdcae, 3.1);
+    this.scene.fog = new THREE.FogExp2(0xffffff, RENDER.fogDensity);
+    this.hemi = new THREE.HemisphereLight(0xffffff, 0xffffff, 0.45);
+    this.scene.add(this.hemi);
+    this.sun = new THREE.DirectionalLight(0xffffff, 3);
     this.sun.castShadow = true;
     this.shadowSize = mobile ? RENDER.mobileShadowMapSize : RENDER.shadowMapSize;
     this.sun.shadow.mapSize.set(this.shadowSize, this.shadowSize);
@@ -83,6 +46,57 @@ export class SceneManager {
     this.sun.shadow.normalBias = 0.03;
     this.sun.shadow.radius = 2;
     this.scene.add(this.sun, this.sun.target);
+  }
+
+  applyTheme(theme: Theme) {
+    const t = theme.sky;
+    const elevation = THREE.MathUtils.degToRad(t.elevation);
+    // Sun ahead of the camera and on its side of the track, so the visible side of the bike is lit.
+    this.sunDir.set(t.dirX, Math.sin(elevation), t.dirZ).normalize();
+    const setSky = (sky: Sky, clouds: boolean) => {
+      const u = sky.material.uniforms;
+      u.turbidity.value = t.turbidity;
+      u.rayleigh.value = t.rayleigh;
+      // The environment sky keeps the shader's default haze (as Phase 1 did); only the visible sky uses the theme's.
+      if (clouds) {
+        u.mieCoefficient.value = t.mieCoefficient;
+        u.mieDirectionalG.value = t.mieDirectionalG;
+      }
+      u.sunPosition.value.copy(this.sunDir).multiplyScalar(4000);
+      if (u.cloudCoverage) u.cloudCoverage.value = clouds ? t.cloudCoverage : 0;
+      if (u.cloudDensity) u.cloudDensity.value = t.cloudDensity;
+    };
+    setSky(this.sky, true);
+    this.renderer.toneMappingExposure = theme.exposure;
+    const fog = this.scene.fog as THREE.FogExp2;
+    fog.color.setHex(theme.fog.color);
+    fog.density = theme.fog.density;
+    this.hemi.color.setHex(theme.hemi.sky);
+    this.hemi.groundColor.setHex(theme.hemi.ground);
+    this.hemi.intensity = theme.hemi.intensity;
+    this.sun.color.setHex(theme.sun.color);
+    this.sun.intensity = theme.sun.intensity;
+
+    // Image-based lighting from the sky (no clouds) over the landscape's ground colour.
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const envScene = new THREE.Scene();
+    const envSky = new Sky();
+    envSky.scale.setScalar(4500);
+    setSky(envSky, false);
+    envScene.add(envSky);
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(9000, 9000), new THREE.MeshBasicMaterial({ color: theme.envGround }));
+    ground.rotation.x = -Math.PI / 2;
+    ground.position.y = -10;
+    envScene.add(ground);
+    this.envTarget?.dispose();
+    this.envTarget = pmrem.fromScene(envScene, 0.02);
+    this.scene.environment = this.envTarget.texture;
+    this.scene.environmentIntensity = theme.envIntensity;
+    ground.geometry.dispose();
+    (ground.material as THREE.Material).dispose();
+    envSky.geometry.dispose();
+    envSky.material.dispose();
+    pmrem.dispose();
   }
 
   get maxAnisotropy() {
