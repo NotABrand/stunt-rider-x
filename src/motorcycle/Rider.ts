@@ -117,7 +117,11 @@ export class Rider {
     peg: { x: -0.12, y: -0.15, z: 0.22 },
   };
 
-  updateRiding(lean: number, compression: number, airborne: boolean, dt: number) {
+  /**
+   * @param trick body trick: 0 = riding, 1 no-hander, 2 superman, 3 heel clicker (BODY_KINDS index + 1)
+   * @param trickAmount 0 = on the bike … 1 = fully into the trick
+   */
+  updateRiding(lean: number, compression: number, airborne: boolean, dt: number, trick = 0, trickAmount = 0) {
     this.lean = lerp(this.lean, lean, Math.min(1, dt * 8));
     this.bounce = lerp(this.bounce, compression, Math.min(1, dt * 12));
     const l = this.lean;
@@ -125,11 +129,66 @@ export class Rider {
     const f = this.fit;
     const hip = V(f.hip.x - l * 0.17, f.hip.y - this.bounce * 0.5 + (airborne ? 0.04 : 0) - Math.max(0, l) * 0.06, 0);
     const torsoAng = 0.62 - l * 0.5; // radians from vertical, forward positive
-    const shoulder = hip.clone().add(V(Math.sin(torsoAng) * 0.52, Math.cos(torsoAng) * 0.52, 0));
-    const headPos = shoulder.clone().add(V(Math.sin(torsoAng - 0.35) * 0.27, Math.cos(torsoAng - 0.35) * 0.27, 0));
     const { grip, peg } = f;
 
-    this.pose(hip, shoulder, headPos, torsoAng, [V(grip.x, grip.y, -grip.z), V(grip.x, grip.y, grip.z)], [V(peg.x, peg.y, -peg.z), V(peg.x, peg.y, peg.z)], V(1, 0.15, 0), V(-0.4, -0.6, 0), -0.25);
+    const p: PoseTargets = {
+      hip,
+      torsoAng,
+      hands: [V(grip.x, grip.y, -grip.z), V(grip.x, grip.y, grip.z)],
+      feet: [V(peg.x, peg.y, -peg.z), V(peg.x, peg.y, peg.z)],
+      kneePole: V(1, 0.15, 0),
+      elbowPole: V(-0.4, -0.6, 0),
+      headPitch: -0.25,
+    };
+    const k = smooth(Math.min(1, Math.max(0, trickAmount)));
+    if (trick > 0 && k > 0) blendPose(p, this.trickPose(trick), k);
+    const sh = p.hip.clone().add(V(Math.sin(p.torsoAng) * 0.52, Math.cos(p.torsoAng) * 0.52, 0));
+    const hd = sh.clone().add(V(Math.sin(p.torsoAng - 0.35) * 0.27, Math.cos(p.torsoAng - 0.35) * 0.27, 0));
+    this.pose(p.hip, sh, hd, p.torsoAng, p.hands, p.feet, p.kneePole, p.elbowPole, p.headPitch);
+  }
+
+  /** Full body-trick pose (bike-local), built from where this bike's grips, pegs and seat are. */
+  private trickPose(trick: number): PoseTargets {
+    const { hip: h, grip, peg } = this.fit;
+    if (trick === 2) {
+      // SUPERMAN: body stretched out flat behind the bike, hands on the bars, legs trailing.
+      const torsoAng = 1.42;
+      const hip = V(grip.x - 0.5 - Math.sin(torsoAng) * 0.52, grip.y + 0.12 - Math.cos(torsoAng) * 0.52, 0);
+      return {
+        hip,
+        torsoAng,
+        hands: [V(grip.x, grip.y, -grip.z), V(grip.x, grip.y, grip.z)],
+        feet: [hip.clone().add(V(-0.86, 0.12, -0.16)), hip.clone().add(V(-0.84, 0.2, 0.16))],
+        kneePole: V(0, -1, 0),
+        elbowPole: V(0, -1, 0),
+        headPitch: 0.35,
+      };
+    }
+    if (trick === 3) {
+      // HEEL CLICKER: sitting up and back, both feet swung forward over the bars, heels together.
+      const hip = V(h.x - 0.02, h.y + 0.12, 0);
+      return {
+        hip,
+        torsoAng: -0.05,
+        hands: [V(grip.x, grip.y, -grip.z), V(grip.x, grip.y, grip.z)],
+        feet: [V(grip.x + 0.3, grip.y + 0.42, -0.06), V(grip.x + 0.3, grip.y + 0.42, 0.06)],
+        kneePole: V(0.2, 1, 0),
+        elbowPole: V(-0.6, -0.4, 0),
+        headPitch: 0.1,
+      };
+    }
+    // NO-HANDER: upright, arms thrown out wide and up, feet on the pegs.
+    const hip = V(h.x + 0.02, h.y + 0.1, 0);
+    const sh = hip.clone().add(V(Math.sin(0.15) * 0.52, Math.cos(0.15) * 0.52, 0));
+    return {
+      hip,
+      torsoAng: 0.15,
+      hands: [sh.clone().add(V(0.05, 0.3, -0.62)), sh.clone().add(V(0.05, 0.3, 0.62))],
+      feet: [V(peg.x, peg.y, -peg.z), V(peg.x, peg.y, peg.z)],
+      kneePole: V(1, 0.15, 0),
+      elbowPole: V(0, -1, 0),
+      headPitch: -0.1,
+    };
   }
 
   /** Limp, sprawled pose around the ragdoll body's centre (capsule along local Y). */
@@ -197,6 +256,31 @@ export class Rider {
   dispose() {
     disposeHierarchy(this.root);
   }
+}
+
+interface PoseTargets {
+  hip: THREE.Vector3;
+  torsoAng: number;
+  hands: THREE.Vector3[];
+  feet: THREE.Vector3[];
+  kneePole: THREE.Vector3;
+  elbowPole: THREE.Vector3;
+  headPitch: number;
+}
+
+const smooth = (t: number) => t * t * (3 - 2 * t);
+
+/** Move `a` toward `b` by k (in place). */
+function blendPose(a: PoseTargets, b: PoseTargets, k: number) {
+  a.hip.lerp(b.hip, k);
+  a.torsoAng += (b.torsoAng - a.torsoAng) * k;
+  for (let i = 0; i < 2; i++) {
+    a.hands[i].lerp(b.hands[i], k);
+    a.feet[i].lerp(b.feet[i], k);
+  }
+  a.kneePole.lerp(b.kneePole, k);
+  a.elbowPole.lerp(b.elbowPole, k);
+  a.headPitch += (b.headPitch - a.headPitch) * k;
 }
 
 export interface RiderFit {

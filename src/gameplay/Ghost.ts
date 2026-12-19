@@ -25,6 +25,10 @@ export interface GhostFrame {
   front: number;
   /** Rider lean input −1..1 (+1 = back). */
   lean: number;
+  /** Body trick: 0 = riding, else BODY_KINDS index + 1 (v2+). */
+  trick: number;
+  /** How far into the body trick, 0..1. */
+  trickAmount: number;
 }
 
 export interface Ghost {
@@ -44,6 +48,8 @@ export interface GhostSource {
   rear: number;
   front: number;
   lean: number;
+  trick?: number;
+  trickAmount?: number;
 }
 
 // ------------------------------------------------------------------ recording
@@ -95,7 +101,8 @@ export class GhostRecorder {
     // Unwrap: accumulate the shortest step from the last sample so a backflip reads 0 → 2π, not 0 → 0.
     const unwrapped = this.frames.length ? this.frames[this.frames.length - 1].angle + angleDiff(s.angle, this.lastAngle) : s.angle;
     this.lastAngle = s.angle;
-    this.frames.push({ t, x: s.x, y: s.y, angle: unwrapped, rear: s.rear, front: s.front, lean: s.lean });
+    const trick = s.trick ?? 0;
+    this.frames.push({ t, x: s.x, y: s.y, angle: unwrapped, rear: s.rear, front: s.front, lean: s.lean, trick, trickAmount: trick ? (s.trickAmount ?? 0) : 0 });
   }
 }
 
@@ -130,6 +137,10 @@ export class GhostTrack {
     out.rear = a.rear + (b.rear - a.rear) * k;
     out.front = a.front + (b.front - a.front) * k;
     out.lean = a.lean + (b.lean - a.lean) * k;
+    // Body trick: one kind at a time, its amount eases in/out between samples.
+    const trick = a.trick || b.trick;
+    out.trick = trick;
+    out.trickAmount = trick ? (a.trick === trick ? a.trickAmount : 0) * (1 - k) + (b.trick === trick ? b.trickAmount : 0) * k : 0;
     return out;
   }
 
@@ -146,7 +157,7 @@ export class GhostTrack {
   }
 }
 
-export const newFrame = (): GhostFrame => ({ t: 0, x: 0, y: 0, angle: 0, rear: 0, front: 0, lean: 0 });
+export const newFrame = (): GhostFrame => ({ t: 0, x: 0, y: 0, angle: 0, rear: 0, front: 0, lean: 0, trick: 0, trickAmount: 0 });
 
 // ------------------------------------------------------------------ names
 
@@ -160,7 +171,8 @@ export function cleanName(name: string): string {
 // ------------------------------------------------------------------ codec
 //
 // Bytes: "SG" version | level (len + ascii) | time ms | score | name (len + utf8) | frame count |
-//        per frame: Δt ms, Δx cm, Δy cm, Δangle mrad, Δrear mm, Δfront mm, Δlean %  (zigzag varints).
+//        per frame: Δt ms, Δx cm, Δy cm, Δangle mrad, Δrear mm, Δfront mm, Δlean %  (zigzag varints),
+//        v2 adds Δtrick (0..3), Δtrick amount %. Version 1 codes still decode (no body tricks).
 // Values are quantised first and deltas taken between quantised values, so nothing drifts.
 // Then deflate-raw when the platform has CompressionStream, base64url. First byte of the payload:
 // 0 = raw, 1 = deflated.
@@ -242,7 +254,10 @@ class Reader {
   }
 }
 
-const Q = { t: 1000, pos: 100, angle: 1000, len: 1000, lean: 100 };
+const Q = { t: 1000, pos: 100, angle: 1000, len: 1000, lean: 100, amount: 100 };
+/** Fields per frame by codec version. */
+const FIELDS: Record<number, number> = { 1: 7, 2: 9 };
+const MAX_TRICK = 3;
 
 export function packGhost(g: Ghost): Uint8Array {
   if (g.frames.length > LIMITS.maxFrames) throw new GhostError('too many frames');
@@ -255,14 +270,16 @@ export function packGhost(g: Ghost): Uint8Array {
   w.uvar(Math.max(0, Math.round(g.score)));
   w.str(cleanName(g.name));
   w.uvar(g.frames.length);
-  const prev = [0, 0, 0, 0, 0, 0, 0];
+  const nf = FIELDS[GHOST.version];
+  const prev = new Array(nf).fill(0);
   for (const f of g.frames) {
-    const q = [Math.round(f.t * Q.t), Math.round(f.x * Q.pos), Math.round(f.y * Q.pos), Math.round(f.angle * Q.angle), Math.round(f.rear * Q.len), Math.round(f.front * Q.len), Math.round(f.lean * Q.lean)];
+    const trick = f.trick ?? 0;
+    const q = [Math.round(f.t * Q.t), Math.round(f.x * Q.pos), Math.round(f.y * Q.pos), Math.round(f.angle * Q.angle), Math.round(f.rear * Q.len), Math.round(f.front * Q.len), Math.round(f.lean * Q.lean), trick, trick ? Math.round((f.trickAmount ?? 0) * Q.amount) : 0];
     const dt = q[0] - prev[0];
     if (dt < 0) throw new GhostError('time goes backwards');
     w.uvar(dt);
-    for (let k = 1; k < 7; k++) w.svar(q[k] - prev[k]);
-    for (let k = 0; k < 7; k++) prev[k] = q[k];
+    for (let k = 1; k < nf; k++) w.svar(q[k] - prev[k]);
+    for (let k = 0; k < nf; k++) prev[k] = q[k];
   }
   return w.bytes();
 }
@@ -272,7 +289,8 @@ export function unpackGhost(bytes: Uint8Array, knownLevels?: readonly string[]):
   const r = new Reader(bytes);
   if (r.byte() !== 0x53 || r.byte() !== 0x47) throw new GhostError('not a ghost');
   const v = r.byte();
-  if (v !== GHOST.version) throw new GhostError(`ghost version ${v} not supported`);
+  const nf = FIELDS[v];
+  if (!nf || v > GHOST.version) throw new GhostError(`ghost version ${v} not supported`);
   const level = r.str(32);
   if (knownLevels && !knownLevels.includes(level)) throw new GhostError('unknown level');
   const time = r.uvar() / Q.t;
@@ -282,11 +300,12 @@ export function unpackGhost(bytes: Uint8Array, knownLevels?: readonly string[]):
   if (n < 2 || n > LIMITS.maxFrames) throw new GhostError('bad frame count');
   if (!(time > 0 && time <= GHOST.maxSeconds)) throw new GhostError('bad time');
   const frames: GhostFrame[] = [];
-  const q = [0, 0, 0, 0, 0, 0, 0];
+  const q = new Array(9).fill(0);
   for (let i = 0; i < n; i++) {
     q[0] += r.uvar();
-    for (let k = 1; k < 7; k++) q[k] += r.svar();
-    const f: GhostFrame = { t: q[0] / Q.t, x: q[1] / Q.pos, y: q[2] / Q.pos, angle: q[3] / Q.angle, rear: q[4] / Q.len, front: q[5] / Q.len, lean: q[6] / Q.lean };
+    for (let k = 1; k < nf; k++) q[k] += r.svar();
+    const f: GhostFrame = { t: q[0] / Q.t, x: q[1] / Q.pos, y: q[2] / Q.pos, angle: q[3] / Q.angle, rear: q[4] / Q.len, front: q[5] / Q.len, lean: q[6] / Q.lean, trick: q[7], trickAmount: q[8] / Q.amount };
+    if (f.trick < 0 || f.trick > MAX_TRICK || f.trickAmount < 0 || f.trickAmount > 1.001 || (!f.trick && f.trickAmount)) throw new GhostError('pose out of range');
     if (Math.abs(f.x) > LIMITS.maxAbsPos || Math.abs(f.y) > LIMITS.maxAbsPos || Math.abs(f.angle) > LIMITS.maxAbsAngle) throw new GhostError('pose out of range');
     if (f.rear < 0 || f.front < 0 || f.rear > LIMITS.maxLen || f.front > LIMITS.maxLen || Math.abs(f.lean) > 1.01) throw new GhostError('pose out of range');
     if (f.t > GHOST.maxSeconds + 1) throw new GhostError('frame time out of range');

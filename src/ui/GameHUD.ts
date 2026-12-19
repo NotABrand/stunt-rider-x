@@ -18,6 +18,11 @@ export class GameHUD {
   private readonly scoreEl: HTMLElement;
   private readonly tricksEl: HTMLElement;
   private readonly liveEl: HTMLElement;
+  private readonly comboEl: HTMLElement;
+  private readonly comboN: HTMLElement;
+  private readonly comboPts: HTMLElement;
+  private readonly comboFill: HTMLElement;
+  private lastCombo = '';
   private toastTimer = 0;
   private lastSpeed = -1;
   private lastFlow = '';
@@ -53,6 +58,7 @@ export class GameHUD {
       </div>
       <div class="hud-tricks"></div>
       <div class="hud-live"></div>
+      <div class="hud-combo" aria-live="polite"><span class="combo-n mono"></span><span class="combo-pts mono"></span><div class="combo-bar"><div class="combo-fill"></div></div></div>
       <div class="hud-speedo">
         <svg viewBox="0 0 120 120" aria-hidden="true">
           <path class="speedo-track" d="M 21.7 98.3 A 54 54 0 1 1 98.3 98.3" />
@@ -79,6 +85,10 @@ export class GameHUD {
     this.scoreEl = q('.flow-score');
     this.tricksEl = q('.hud-tricks');
     this.liveEl = q('.hud-live');
+    this.comboEl = q('.hud-combo');
+    this.comboN = q('.combo-n');
+    this.comboPts = q('.combo-pts');
+    this.comboFill = q('.combo-fill');
     this.tTime = q('.t-time');
     this.tScore = q('.t-score');
     this.splitEl = q('.hud-split');
@@ -189,8 +199,22 @@ export class GameHUD {
     }
   }
 
+  /** Live combo: links (0 hides it), chain points incl. the bonus so far, window left 0..1. */
+  updateCombo(links: number, points: number, windowLeft: number) {
+    const key = `${links}|${points}`;
+    if (key !== this.lastCombo) {
+      this.lastCombo = key;
+      this.comboEl.classList.toggle('show', links > 0);
+      if (links > 0) {
+        this.comboN.textContent = `COMBO ×${links}`;
+        this.comboPts.textContent = points.toLocaleString('en-US');
+      }
+    }
+    if (links > 0) this.comboFill.style.transform = `scaleX(${Math.max(0, Math.min(1, windowLeft))})`;
+  }
+
   /** Stacked trick pop-up: "BACKFLIP + BIG AIR" / "PERFECT  +750  ×2". */
-  trick(title: string, detail: string, tone: 'perfect' | 'good' | 'sketchy' | 'ground' | 'lost') {
+  trick(title: string, detail: string, tone: 'perfect' | 'good' | 'sketchy' | 'ground' | 'lost' | 'combo') {
     const el = document.createElement('div');
     el.className = `trick trick-${tone}`;
     const t = document.createElement('div');

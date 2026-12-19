@@ -26,6 +26,8 @@ export interface BikeControls {
   jump: boolean; // edge-triggered by the controller
   /** 0..1 nitro thrust (Flow is spent by gameplay code; physics only applies the force). */
   boost?: number;
+  /** 0..1 air spin authority (a rider busy with a body trick has less); default 1. */
+  airControl?: number;
 }
 
 export interface WheelState {
@@ -48,7 +50,7 @@ export interface BikePose {
   angle: number;
 }
 
-export type CrashReason = 'head' | 'fell';
+export type CrashReason = 'head' | 'fell' | 'bail';
 
 export interface BikeEvents {
   landed?: {
@@ -224,7 +226,7 @@ export class MotorcyclePhysics {
       if (anyGrounded) {
         body.addTorque({ x: 0, y: 0, z: c.pitch * BIKE.groundLeanTorque }, true);
       } else {
-        const target = c.pitch * BIKE.airSpinRate;
+        const target = c.pitch * BIKE.airSpinRate * (controls.airControl ?? 1);
         let delta: number;
         if (c.pitch !== 0) {
           delta = (target - omega) * Math.min(1, BIKE.airSpinResponse * dt);

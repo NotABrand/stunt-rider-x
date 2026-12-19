@@ -150,6 +150,44 @@ Not verified / limitations:
 - Links only work for friends once the game is hosted online (not set up yet). Native share sheet untested on a real
   phone. Ghost times are trusted (no server). Ghosts are visual only (no collisions, by design).
 
+## Body tricks + combos (built 2026-12-19, branch `stunts` off `develop`, awaiting user play-test)
+User asked for more stunts; picked "body tricks + combos" from the suggestions, approved the plan with defaults.
+- **Body tricks**: hold JUMP in the air (a fresh press; on the ground it's still a hop). Lean at the press picks:
+  none → NO-HANDER (arms out), back → SUPERMAN (stretched out behind the bike), forward → HEEL CLICKER (feet over
+  the bars). Points = base + per second held fully out (`STUNTS.body`). Live "SUPERMAN 0.8 s" on the HUD. Air spin
+  is halved while the rider is off; one body trick + a flip is one name ("SUPERMAN BACKFLIP").
+- **Bail**: touch down while the rider is more than 35% out → crash (reason `bail`, own message), the jump's tricks
+  lost. Rider takes 0.25 s to climb back on, so a trick needs ~0.55 s of air minimum (Canyon's first hop is too short).
+- **Combos** (`gameplay/Combo.ts`): each real trick (flip, body trick, wheelie, stoppie) adds a link and opens a 1.5 s
+  window, frozen while in the air / balancing / settling a landing. Plain AIR keeps a chain alive but doesn't link
+  (first version linked every jump, so a no-trick rider chained whole levels). Bonus +25% of the chain's points per
+  link after the first (max +150%), paid when the window runs out or at the finish; HUD "COMBO ×3 4,493" with a
+  draining bar (on touch it sits on the right, clear of the bike). Sketchy landing or crash ends it unpaid.
+- **Balance**: first points made held body tricks worth ~2× a backflip; cut to no-hander 100+150/s, superman
+  150+200/s, heel clicker 200+250/s. Score targets raised to ~65% of the best trick pilot: canyon 14 000, forest
+  24 000, snow 14 000, volcano 10 500, coast 12 000 (time targets unchanged; plain riders still can't reach them).
+- **Ghosts**: codec v2 stores the trick pose per frame, so friends see your superman; v1 links/saved ghosts still play.
+- **Tests**: 51 checks (5 new) + a trick pilot (`makeTrickPilot`). Browser: all three poses, bail message, combo
+  payout, ghost doing a no-hander, phone layout (title help fits after shortening the tip).
+
+Not verified: real-time feel (the pane ran slowly, so runs were stepped by script), real phone, sound for combos
+(reuses the multiplier-up chime).
+
+## Smoothness fix (2026-12-19, branch `stunts`)
+User: "the game is a bit sticky or choppy sometimes". Measured in real time (pane shown, 120 Hz Mac):
+CPU per frame ~1.6 ms (physics < 0.5 ms), no GC pauses, no shader-compile stalls on first nitro/crash.
+At a full-screen 2× canvas (3456×2160) landing dust caused dropped frames (33 of 269 slow during dust
+bursts): large overlapping see-through sprites = fill rate. Also every perfect landing snapped into 0.45×
+slow-motion for 0.35 s (~9 per run with body tricks), which reads as "sticky".
+- Pixel cap `RENDER.maxPixels` 5 M on desktop (full-screen 2× → ~1.64×; 1 slow frame of 260 in the same test).
+- Automatic resolution (`core/AdaptiveResolution.ts`): two late windows in a row (or one very bad one) lower the
+  render scale by 0.12 (floor 0.55); clean windows raise it by 0.05, capped below the scale that failed (ceiling
+  relaxes every 8 s); first second after a (re)start ignored. Checked with a simulated slow device: 1 → 0.55 in
+  ~2.5 s, then climbs back while riding with no false drops.
+- Dust: 24 landing particles (was 40), smaller (≤1.25 m, was 1.8), shorter-lived; rolling dust ≤1.1 m; sprites capped
+  at 16% of screen height (close-up dust can't fill the screen).
+- Slow-motion: eased in (0.06 s) and out (0.18 s), 0.55× instead of 0.45×, only on perfect landings with ≥1.4 s air.
+
 ## Next steps
-User play-test of Phases 2–4 (desktop + a real phone). Decide hosting so ghost links can be shared.
+User play-test of Phases 2–4 and body tricks (desktop + a real phone). Decide hosting so ghost links can be shared.
 Then Phase 5 ("Canyon of the Day"), or replays/crash-cam from the ghost recording.
