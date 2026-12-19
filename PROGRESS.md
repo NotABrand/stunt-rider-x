@@ -173,6 +173,21 @@ User asked for more stunts; picked "body tricks + combos" from the suggestions, 
 Not verified: real-time feel (the pane ran slowly, so runs were stepped by script), real phone, sound for combos
 (reuses the multiplier-up chime).
 
+## Smoothness fix (2026-12-19, branch `stunts`)
+User: "the game is a bit sticky or choppy sometimes". Measured in real time (pane shown, 120 Hz Mac):
+CPU per frame ~1.6 ms (physics < 0.5 ms), no GC pauses, no shader-compile stalls on first nitro/crash.
+At a full-screen 2× canvas (3456×2160) landing dust caused dropped frames (33 of 269 slow during dust
+bursts): large overlapping see-through sprites = fill rate. Also every perfect landing snapped into 0.45×
+slow-motion for 0.35 s (~9 per run with body tricks), which reads as "sticky".
+- Pixel cap `RENDER.maxPixels` 5 M on desktop (full-screen 2× → ~1.64×; 1 slow frame of 260 in the same test).
+- Automatic resolution (`core/AdaptiveResolution.ts`): two late windows in a row (or one very bad one) lower the
+  render scale by 0.12 (floor 0.55); clean windows raise it by 0.05, capped below the scale that failed (ceiling
+  relaxes every 8 s); first second after a (re)start ignored. Checked with a simulated slow device: 1 → 0.55 in
+  ~2.5 s, then climbs back while riding with no false drops.
+- Dust: 24 landing particles (was 40), smaller (≤1.25 m, was 1.8), shorter-lived; rolling dust ≤1.1 m; sprites capped
+  at 16% of screen height (close-up dust can't fill the screen).
+- Slow-motion: eased in (0.06 s) and out (0.18 s), 0.55× instead of 0.45×, only on perfect landings with ≥1.4 s air.
+
 ## Next steps
 User play-test of Phases 2–4 and body tricks (desktop + a real phone). Decide hosting so ghost links can be shared.
 Then Phase 5 ("Canyon of the Day"), or replays/crash-cam from the ghost recording.

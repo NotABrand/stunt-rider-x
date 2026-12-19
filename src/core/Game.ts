@@ -10,6 +10,7 @@ import { GhostView } from '../motorcycle/GhostView';
 import { AudioManager } from '../audio/AudioManager';
 import { Effects } from '../effects/Particles';
 import { Combo, type ComboResult } from '../gameplay/Combo';
+import { AdaptiveResolution } from './AdaptiveResolution';
 import { FlowMeter } from '../gameplay/FlowMeter';
 import { BODY_KINDS, StuntTracker, type TrickPart } from '../gameplay/StuntTracker';
 import { FollowCamera } from '../camera/FollowCamera';
@@ -70,12 +71,15 @@ export class Game {
   private stunts!: StuntTracker;
   private flow!: FlowMeter;
   private readonly combo = new Combo();
+  private readonly resolution = new AdaptiveResolution();
   private fx!: Effects;
   private fxScale = 1;
   private audio!: AudioManager;
   /** Slow motion: remaining real seconds and the time scale while it lasts. */
   private slowmoLeft = 0;
   private slowmoScale = 1;
+  private slowmoTotal = 0;
+  private slowmoEase: { easeIn: number; easeOut: number } = { easeIn: 0, easeOut: 0 };
   /** Tricks lost in the crash this step (for the crash message). */
   private lostTricks: TrickPart[] | null = null;
   readonly progress = new Progress();
@@ -448,10 +452,26 @@ export class Game {
     this.hud.setMuted(this.audio.muted);
   }
 
-  private startSlowmo(s: { scale: number; seconds: number }) {
+  /** Time scale right now: eases down to slowmoScale, holds, eases back to 1. */
+  private slowmoNow() {
+    const smooth = (t: number) => t * t * (3 - 2 * t);
+    const { easeIn, easeOut } = this.slowmoEase;
+    const elapsed = this.slowmoTotal - this.slowmoLeft;
+    const k = Math.min(easeIn > 0 ? smooth(Math.min(1, elapsed / easeIn)) : 1, easeOut > 0 ? smooth(Math.min(1, this.slowmoLeft / easeOut)) : 1);
+    return 1 - (1 - this.slowmoScale) * k;
+  }
+
+  private startSlowmo(s: { scale: number; seconds: number; easeIn: number; easeOut: number }) {
+    if (this.slowmoLeft > 0 && this.slowmoScale <= s.scale) {
+      // Already slower: just make it last at least as long.
+      this.slowmoTotal += Math.max(0, s.seconds - this.slowmoLeft);
+      this.slowmoLeft = Math.max(this.slowmoLeft, s.seconds);
+      return;
+    }
     this.slowmoScale = s.scale;
-    this.slowmoLeft = Math.max(this.slowmoLeft, s.seconds);
-    this.loop.timeScale = s.scale;
+    this.slowmoEase = s;
+    this.slowmoLeft = this.slowmoTotal = s.seconds;
+    this.loop.timeScale = this.slowmoNow();
   }
 
   // ---------------------------------------------------------------- simulation
@@ -539,7 +559,7 @@ export class Game {
       this.landingDust(impact);
       // Perfect touchdown after a real jump: a beat of slow motion and a FOV kick.
       if (airTime >= STUNTS.minAirTime && Math.abs(angleError) <= STUNTS.perfectLandingAngle) {
-        this.startSlowmo(FEEL.perfectSlowmo);
+        if (airTime >= FEEL.perfectSlowmo.minAir) this.startSlowmo(FEEL.perfectSlowmo);
         this.camera.kick(FEEL.landingKick);
       }
     }
@@ -624,9 +644,17 @@ export class Game {
   // ---------------------------------------------------------------- per-frame
 
   private frame(alpha: number, dt: number, realDt = dt) {
+    // Only riding frames say anything about the cost of the scene.
+    if (this.state === 'playing') {
+      const scale = this.resolution.sample(realDt * 1000);
+      if (scale !== null) {
+        this.scene.setQuality(scale);
+        this.fx.setViewportHeight(this.scene.renderer.domElement.height);
+      }
+    } else this.resolution.resetWindow();
     if (this.slowmoLeft > 0) {
       this.slowmoLeft -= realDt;
-      this.loop.timeScale = this.slowmoLeft > 0 && this.state !== 'paused' ? this.slowmoScale : 1;
+      this.loop.timeScale = this.slowmoLeft > 0 && this.state !== 'paused' ? this.slowmoNow() : 1;
     }
     this.handleMenuInput();
     if (this.state === 'playing') this.controller.update(dt);
@@ -969,7 +997,7 @@ export class Game {
       if (n > 0) {
         Object.assign(e, { x: b.rear.contact.x - 0.15, y: b.rear.contact.y + 0.12, z: (Math.random() - 0.5) * 0.4, vx: b.velocity.x * 0.2 - 1.2, vy: 1 + th, vz: 0.4, spread: 1.1 });
         const [r, g, bl] = this.theme.dust;
-        Object.assign(e, { life: 0.7, lifeJitter: 0.7, size0: 0.3, size1: 1.4, r, g, b: bl, alpha: 0.3, gravity: -0.5, drag: 1.4 });
+        Object.assign(e, { life: 0.7, lifeJitter: 0.7, size0: FX.rollingDustSize[0], size1: FX.rollingDustSize[1], r, g, b: bl, alpha: 0.3, gravity: -0.5, drag: 1.4 });
         this.fx.dust.emit(e, n);
       }
     }
@@ -1010,7 +1038,7 @@ export class Game {
       if (!w.grounded) continue;
       Object.assign(e, { x: w.contact.x, y: w.contact.y + 0.1, z: 0, vx: b.velocity.x * 0.25, vy: 1.6, vz: 0, spread: 2.4 });
       const [r, g, bl] = this.theme.dust;
-      Object.assign(e, { life: 0.6, lifeJitter: 0.8, size0: 0.35, size1: 1.8, r, g, b: bl, alpha: 0.42, gravity: -0.8, drag: 2.2 });
+      Object.assign(e, { life: FX.landingDustLife, lifeJitter: 0.8, size0: FX.landingDustSize[0], size1: FX.landingDustSize[1], r, g, b: bl, alpha: 0.42, gravity: -0.8, drag: 2.2 });
       this.fx.dust.emit(e, n);
     }
   }
@@ -1047,7 +1075,7 @@ export class Game {
   }
 
   debugInfo() {
-    return { flow: this.flow.flow, multiplier: this.flow.multiplier, score: this.flow.score, boosting: this.flow.boosting, tricks: this.stunts.tricksLanded, body: this.stunts.body, bodyAmount: this.stunts.bodyAmount, combo: this.combo.links, live: this.stunts.live, fx: this.fx.dust.live + this.fx.glow.live, state: this.state, x: this.bike.pose.x, y: this.bike.pose.y, angle: this.bike.pose.angle, speed: this.bike.speed, airborne: this.bike.airborne, crashed: this.bike.crashed, info: this.scene.renderer.info.render, ghost: this.ghostTrack ? { who: this.ghostWho, x: this.ghostFrame.x, t: this.ghostClock, visible: !!this.ghostView?.root.visible } : null };
+    return { flow: this.flow.flow, multiplier: this.flow.multiplier, score: this.flow.score, boosting: this.flow.boosting, tricks: this.stunts.tricksLanded, pixelRatio: this.scene.pixelRatio, renderScale: this.resolution.scale, body: this.stunts.body, bodyAmount: this.stunts.bodyAmount, combo: this.combo.links, live: this.stunts.live, fx: this.fx.dust.live + this.fx.glow.live, state: this.state, x: this.bike.pose.x, y: this.bike.pose.y, angle: this.bike.pose.angle, speed: this.bike.speed, airborne: this.bike.airborne, crashed: this.bike.crashed, info: this.scene.renderer.info.render, ghost: this.ghostTrack ? { who: this.ghostWho, x: this.ghostFrame.x, t: this.ghostClock, visible: !!this.ghostView?.root.visible } : null };
   }
 
   stopLoop() {

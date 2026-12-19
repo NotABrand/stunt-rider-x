@@ -754,5 +754,46 @@ function levelToLanding(b: MotorcyclePhysics, gain = 2.5): number {
   }
 }
 
+// ---------------------------------------------------------------- Smoothness: automatic resolution
+{
+  const { AdaptiveResolution } = await import('../src/core/AdaptiveResolution');
+  const { RENDER } = await import('../src/config/gameConfig');
+  const a = RENDER.adaptive;
+  // 52. Steady frames keep full resolution; dropped frames lower it; it climbs back, but not straight
+  //     to the scale that was too slow; works on 60 and 120 Hz; hitches/tab switches are ignored.
+  {
+    const errs: string[] = [];
+    const feed = (r: InstanceType<typeof AdaptiveResolution>, n: number, ms: (i: number) => number) => {
+      const changes: number[] = [];
+      for (let i = 0; i < n; i++) {
+        const c = r.sample(ms(i));
+        if (c !== null) changes.push(c);
+      }
+      return changes;
+    };
+    for (const hz of [60, 120]) {
+      const frame = 1000 / hz;
+      const r = new AdaptiveResolution();
+      if (feed(r, 600, () => frame).length || r.scale !== 1) errs.push(`${hz} Hz: steady frames changed the scale`);
+      if (Math.abs(r.refresh - frame) > 0.5) errs.push(`${hz} Hz: refresh ${r.refresh.toFixed(1)} ms`);
+      // Every 4th frame misses a refresh (GPU-bound): scale must drop.
+      const down = feed(r, a.windowFrames * 6, (i) => (i % 4 === 0 ? frame * 2 : frame));
+      if (!down.length || r.scale >= 1 || r.scale < a.minScale) errs.push(`${hz} Hz: no drop (${down.join(',')})`);
+      const low = r.scale;
+      // Clean again: climbs back, but stays below the scale that was too slow (until the ceiling relaxes).
+      feed(r, a.windowFrames * a.goodWindowsToRise * 3, () => frame);
+      if (!(r.scale > low)) errs.push(`${hz} Hz: did not recover from ${low}`);
+      if (r.scale >= 1) errs.push(`${hz} Hz: jumped straight back to 1`);
+    }
+    const r = new AdaptiveResolution();
+    feed(r, a.windowFrames * 10, (i) => (i % 3 === 0 ? 400 : 1000 / 60)); // tab switches / long hitches only
+    if (r.scale !== 1) errs.push('hitches over 250 ms lowered the scale');
+    const floor = new AdaptiveResolution();
+    feed(floor, a.windowFrames * 60, (i) => (i < 120 ? 1000 / 60 : 50)); // hopeless device
+    if (floor.scale !== a.minScale) errs.push(`floor ${floor.scale}`);
+    check('automatic resolution', errs.length === 0, errs.join('; ') || `drops on missed frames (60/120 Hz), recovers below the failing scale, floor ×${a.minScale}, ignores tab switches`);
+  }
+}
+
 console.log(failures ? `\n${failures} check(s) failed` : '\nAll physics checks passed');
 process.exit(failures ? 1 : 0);

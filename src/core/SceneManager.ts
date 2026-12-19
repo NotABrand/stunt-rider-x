@@ -17,12 +17,19 @@ export class SceneManager {
   private readonly hemi: THREE.HemisphereLight;
   private envTarget: THREE.WebGLRenderTarget | null = null;
   private readonly shadowSize: number;
+  private readonly maxRatio: number;
+  private readonly mobile: boolean;
+  private width = 1;
+  private height = 1;
+  /** Render scale from AdaptiveResolution (fraction of the base pixel ratio). */
+  private quality = 1;
 
   constructor(container: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     const mobile = window.matchMedia('(pointer: coarse)').matches;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, mobile ? RENDER.mobileMaxPixelRatio : RENDER.maxPixelRatio));
-    this.renderer.setSize(container.clientWidth, container.clientHeight);
+    this.maxRatio = Math.min(window.devicePixelRatio, mobile ? RENDER.mobileMaxPixelRatio : RENDER.maxPixelRatio);
+    this.mobile = mobile;
+    this.applySize(container.clientWidth, container.clientHeight);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = RENDER.exposure;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -114,7 +121,28 @@ export class SceneManager {
   }
 
   resize(w: number, h: number) {
-    this.renderer.setSize(w, h);
+    this.applySize(w, h);
+  }
+
+  /** Change the render scale (AdaptiveResolution). */
+  setQuality(scale: number) {
+    this.quality = scale;
+    this.applySize(this.width, this.height);
+  }
+
+  get pixelRatio() {
+    return this.renderer.getPixelRatio();
+  }
+
+  /** Base ratio = device ratio capped (and capped by total pixels on desktop), times the render scale. */
+  private applySize(w: number, h: number) {
+    this.width = Math.max(1, w);
+    this.height = Math.max(1, h);
+    let base = this.maxRatio;
+    if (!this.mobile) base = Math.min(base, Math.max(1, Math.sqrt(RENDER.maxPixels / (this.width * this.height))));
+    const ratio = Math.max(0.5, base * this.quality);
+    if (Math.abs(ratio - this.renderer.getPixelRatio()) > 1e-3) this.renderer.setPixelRatio(ratio);
+    this.renderer.setSize(this.width, this.height);
   }
 
   render(camera: THREE.Camera) {

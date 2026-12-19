@@ -116,6 +116,28 @@ export const RENDER = {
   /** Phones get this share of the scenery props. */
   mobilePropScale: 0.6,
   shadowExtent: 26,
+  /** Render-pixel cap (desktop): a full-screen 2× display is ~7.5 M pixels, which costs more than it shows. */
+  maxPixels: 5_000_000,
+  /**
+   * Automatic resolution: frames are judged in windows; too many late frames (interval > refresh ×
+   * lateFactor) lowers the render scale, a run of clean windows raises it again (never above the last
+   * scale that was too slow, a ceiling that relaxes every ceilingRelaxSeconds).
+   */
+  adaptive: {
+    minScale: 0.55,
+    windowFrames: 60,
+    lateFactor: 1.4,
+    maxLate: 0.08,
+    /** One window this bad drops at once; otherwise it takes two late windows in a row (one-off hiccups don't count). */
+    veryLate: 0.25,
+    goodLate: 0.01,
+    goodWindowsToRise: 4,
+    stepDown: 0.12,
+    stepUp: 0.05,
+    ceilingRelaxSeconds: 8,
+    /** Frames ignored after a (re)start or menu: the first second always stutters while things warm up. */
+    graceFrames: 60,
+  },
   fogDensity: 0.0019,
   exposure: 0.8,
 };
@@ -223,8 +245,12 @@ export const NITRO = {
 
 /** Game-feel extras: slow motion and camera moves. */
 export const FEEL = {
-  perfectSlowmo: { scale: 0.45, seconds: 0.35 },
-  crashSlowmo: { scale: 0.35, seconds: 0.55 },
+  /**
+   * Slow-motion beats, eased in and out (seconds of real time) so the game never lurches. The landing
+   * beat is only for big perfect landings (air ≥ minAir), so it stays special.
+   */
+  perfectSlowmo: { scale: 0.55, seconds: 0.32, easeIn: 0.06, easeOut: 0.18, minAir: 1.4 },
+  crashSlowmo: { scale: 0.35, seconds: 0.55, easeIn: 0.04, easeOut: 0.25, minAir: 0 },
   /** Extra camera distance / lift while flipping (scaled by spin rate). */
   spinPullBack: 1.6,
   spinLift: 0.6,
@@ -240,8 +266,14 @@ export const FX = {
   maxGlow: 300,
   /** Phones get half. */
   mobileScale: 0.5,
-  dustPerSecond: 70,
-  landingDust: 40,
+  dustPerSecond: 55,
+  landingDust: 24,
+  /** Landing dust puff: grows from size0 to size1 (m) over its life (s). Kept small: big see-through sprites are the costliest pixels. */
+  landingDustSize: [0.3, 1.25],
+  landingDustLife: 0.45,
+  rollingDustSize: [0.28, 1.1],
+  /** No particle sprite is drawn larger than this share of the screen height (stops close-up dust filling the screen). */
+  maxSpriteScreen: 0.16,
   nitroPerSecond: 90,
   crashSparks: 45,
   crashDust: 50,
