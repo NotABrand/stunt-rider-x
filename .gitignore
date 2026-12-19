@@ -4,5 +4,6 @@ dist-single
 *.log
 .DS_Store
 *.zip
-.claude/settings.local.json
+.claude
+# .claude/settings.local.json
 CLAUDE.md
