@@ -246,6 +246,12 @@ export const BIKE_MODEL = {
   refLength: { rear: 0.52, front: 0.88 },
   /** Fork triangles lower than this above the axle (m) slide with the wheel. */
   forkCut: 0.42,
+  /** Wheel triangles further than this from the hub (m) are the tyre: replaced by a round one. */
+  tyreInner: 0.235,
+  /** Segments of the round tyre (the model's own is 16-sided and rolls with flat spots). */
+  tyreSegments: 48,
+  /** Max visual wheel turn per rendered frame (rad). Rims have ~14 spokes (25.7° apart): keep below half of that. */
+  maxSpinStep: 0.19,
   /** Swingarm pivot = centre of the arm's vertices within this distance of its front end (m). */
   pivotBand: 0.06,
   /** Extra size multiplier on top of the axle fit. */
