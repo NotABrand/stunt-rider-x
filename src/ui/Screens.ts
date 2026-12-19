@@ -14,6 +14,25 @@ export interface ScreenCallbacks {
   onBack(): void;
   onLevelSelect(): void;
   onNext(): void;
+  /** Ghosts (Phase 4). */
+  onGhostChoice(choice: GhostChoice): void;
+  onChallenge(): void;
+  onShare(name: string, copyOnly: boolean): void;
+  onGhostCode(): void;
+  onGhostCodeSubmit(text: string): void;
+}
+
+export type GhostChoice = 'friend' | 'best' | 'off';
+
+export interface GhostOption {
+  choice: GhostChoice;
+  label: string;
+}
+
+export interface ChallengeInfo {
+  name: string;
+  time: number;
+  score: number;
 }
 
 export type Stars = [boolean, boolean, boolean];
@@ -62,7 +81,7 @@ export interface FinishStats {
   unlocked: string[];
 }
 
-export type ScreenId = 'title' | 'levels' | 'intro' | 'pause' | 'crash' | 'finish' | 'loading' | 'error' | null;
+export type ScreenId = 'title' | 'levels' | 'intro' | 'pause' | 'crash' | 'finish' | 'share' | 'ghostcode' | 'loading' | 'error' | null;
 
 const STAR = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.9 6.1 6.6.8-4.9 4.6 1.3 6.6L12 17.3l-5.9 3.3 1.3-6.6L2.5 9.4l6.6-.8z"/></svg>';
 const starRow = (s: Stars, cls = '') => `<span class="stars ${cls}">${s.map((on) => `<i class="star${on ? ' on' : ''}">${STAR}</i>`).join('')}</span>`;
@@ -72,6 +91,9 @@ export class Screens {
   private readonly root: HTMLElement;
   private readonly screens = new Map<Exclude<ScreenId, null>, HTMLElement>();
   current: ScreenId = null;
+  private shareName!: HTMLInputElement;
+  private shareLink!: HTMLInputElement;
+  private ghostInput!: HTMLTextAreaElement;
 
   constructor(parent: HTMLElement, cb: ScreenCallbacks) {
     this.root = document.createElement('div');
@@ -109,6 +131,8 @@ export class Screens {
         ${controls}
         <p class="muted tip"><b>Every trick is fuel.</b> Flips, wheelies and clean landings fill <b class="flow-word">FLOW</b> — burn it on <b class="nitro-word">NITRO</b>.<br>Land matching the slope for a PERFECT. A crash wipes your Flow.</p>
         <button class="btn primary" data-act="start">PLAY <span class="key-hint">${isTouch ? '' : 'Enter'}</span></button>
+        <button class="btn small ghost-btn" data-act="ghostcode">RACE A GHOST CODE</button>
+        <p class="title-notice" role="status"></p>
         <p class="credits">Bike: <a href="https://sketchfab.com/3d-models/low-poly-motorcycle-2-9e79295e99654e2a9fa930b5139a7d84" target="_blank" rel="noopener">“Low-Poly Motorcycle #2”</a> by <a href="https://sketchfab.com/Sidramax" target="_blank" rel="noopener">Sidra</a>, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a> (modified) · Trees &amp; rocks: Quaternius, CC0</p>
       </div>`,
     );
@@ -126,9 +150,13 @@ export class Screens {
         <div class="finish-kicker intro-kicker"></div>
         <h2 class="intro-name"></h2>
         <p class="muted intro-blurb"></p>
+        <p class="intro-challenge"></p>
         <ul class="goals"></ul>
-        <button class="btn primary" data-act="ride">RIDE <span class="key-hint">${isTouch ? '' : 'Enter'}</span></button>
-        <button class="btn small" data-act="back">BACK</button>
+        <div class="ghost-pick" role="radiogroup" aria-label="Ghost"></div>
+        <div class="intro-btns">
+          <button class="btn primary" data-act="ride">RIDE <span class="key-hint">${isTouch ? '' : 'Enter'}</span></button>
+          <button class="btn small" data-act="back">BACK</button>
+        </div>
       </div>`,
     );
     this.add(
@@ -165,11 +193,46 @@ export class Screens {
           <div><span class="hud-label">TRICKS</span><b class="stat-tricks mono"></b></div>
           <div><span class="hud-label">CRASHES</span><b class="stat-crashes mono"></b></div>
         </div>
+        <p class="finish-ghost"></p>
         <p class="finish-lock muted"></p>
         <div class="btn-row">
           <button class="btn primary" data-act="next">NEXT LEVEL <span class="key-hint">${isTouch ? '' : 'Enter'}</span></button>
           <button class="btn" data-act="restart">RIDE AGAIN <span class="key-hint">${isTouch ? '' : 'R'}</span></button>
           <button class="btn" data-act="levelselect">LEVEL SELECT</button>
+          <button class="btn ghost-btn" data-act="challenge">CHALLENGE A FRIEND</button>
+        </div>
+      </div>`,
+    );
+    this.add(
+      'share',
+      `<div class="panel center share">
+        <h2>CHALLENGE A FRIEND</h2>
+        <p class="muted share-sub"></p>
+        <div class="share-fields">
+          <label class="field"><span class="hud-label">YOUR NAME</span>
+            <input class="share-name" type="text" maxlength="12" autocomplete="nickname" spellcheck="false" enterkeyhint="send" placeholder="RIDER"></label>
+          <label class="field"><span class="hud-label">GHOST LINK</span>
+            <input class="share-link mono" type="text" readonly></label>
+        </div>
+        <p class="share-status" role="status"></p>
+        <div class="btn-row">
+          <button class="btn primary" data-act="share">SHARE LINK</button>
+          <button class="btn" data-act="copy">COPY LINK</button>
+          <button class="btn small" data-act="back">BACK</button>
+        </div>
+        <p class="muted share-note"></p>
+      </div>`,
+    );
+    this.add(
+      'ghostcode',
+      `<div class="panel center ghostcode">
+        <h2>RACE A GHOST</h2>
+        <p class="muted">Paste a ghost link (or its code) a friend sent you.</p>
+        <textarea class="ghost-input mono" rows="3" spellcheck="false" autocomplete="off" placeholder="https://…/#g=…"></textarea>
+        <p class="ghostcode-error" role="alert"></p>
+        <div class="btn-row">
+          <button class="btn primary" data-act="ghostgo">RACE IT</button>
+          <button class="btn small" data-act="back">BACK</button>
         </div>
       </div>`,
     );
@@ -187,6 +250,24 @@ export class Screens {
       else if (act === 'back') cb.onBack();
       else if (act === 'levelselect') cb.onLevelSelect();
       else if (act === 'next') cb.onNext();
+      else if (act === 'ghost') cb.onGhostChoice(btn.dataset.choice as GhostChoice);
+      else if (act === 'challenge') cb.onChallenge();
+      else if (act === 'share' || act === 'copy') cb.onShare(this.shareName.value, act === 'copy');
+      else if (act === 'ghostcode') cb.onGhostCode();
+      else if (act === 'ghostgo') cb.onGhostCodeSubmit(this.ghostInput.value);
+    });
+    this.shareName = this.screens.get('share')!.querySelector('.share-name') as HTMLInputElement;
+    this.shareLink = this.screens.get('share')!.querySelector('.share-link') as HTMLInputElement;
+    this.ghostInput = this.screens.get('ghostcode')!.querySelector('.ghost-input') as HTMLTextAreaElement;
+    this.shareName.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') cb.onShare(this.shareName.value, false);
+    });
+    this.shareLink.addEventListener('focus', () => this.shareLink.select());
+    this.ghostInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        cb.onGhostCodeSubmit(this.ghostInput.value);
+      }
     });
   }
 
@@ -259,6 +340,69 @@ export class Screens {
     set('.stat-crashes', String(r.crashes));
     const news = [r.newBestTime ? 'NEW BEST TIME' : '', r.newBestScore ? 'NEW BEST SCORE' : ''].filter(Boolean);
     set('.finish-new', news.join(' · '));
+  }
+
+  /** Intro extras: who challenged you (link) and which ghost to race. */
+  setIntroGhost(challenge: ChallengeInfo | null, options: GhostOption[], selected: GhostChoice, hint: string) {
+    const el = this.screens.get('intro')!;
+    const ch = el.querySelector('.intro-challenge') as HTMLElement;
+    ch.innerHTML = challenge ? `<b>${esc(challenge.name)}</b> challenges you: <b class="mono">${formatTime(challenge.time)}</b> · ${challenge.score.toLocaleString('en-US')} pts. Beat their ghost!` : '';
+    (el.querySelector('.intro-kicker') as HTMLElement).classList.toggle('challenge', !!challenge);
+    const pick = el.querySelector('.ghost-pick') as HTMLElement;
+    pick.innerHTML =
+      `<span class="hud-label">GHOST</span>` +
+      options
+        .map((o) => `<button class="chip${o.choice === selected ? ' on' : ''}" role="radio" aria-checked="${o.choice === selected}" data-act="ghost" data-choice="${o.choice}">${esc(o.label)}</button>`)
+        .join('') +
+      (hint ? `<span class="ghost-hint muted">${esc(hint)}</span>` : '');
+  }
+
+  /** Finish screen line about the ghost race, and whether the run can be shared. */
+  setFinishGhost(text: string, tone: 'ahead' | 'behind' | '', canShare: boolean) {
+    const el = this.screens.get('finish')!;
+    const line = el.querySelector('.finish-ghost') as HTMLElement;
+    line.textContent = text;
+    line.className = `finish-ghost ${tone}`;
+    (el.querySelector('[data-act="challenge"]') as HTMLElement).style.display = canShare ? '' : 'none';
+  }
+
+  setShare(o: { name: string; link: string; sub: string; note: string; canNativeShare: boolean }) {
+    const el = this.screens.get('share')!;
+    this.shareName.value = o.name;
+    this.shareLink.value = o.link;
+    (el.querySelector('.share-sub') as HTMLElement).textContent = o.sub;
+    (el.querySelector('.share-note') as HTMLElement).textContent = o.note;
+    (el.querySelector('[data-act="share"]') as HTMLElement).style.display = o.canNativeShare ? '' : 'none';
+    (el.querySelector('[data-act="copy"]') as HTMLElement).classList.toggle('primary', !o.canNativeShare);
+    this.setShareStatus('');
+  }
+
+  setShareLink(link: string) {
+    this.shareLink.value = link;
+  }
+
+  setShareStatus(text: string, selectLink = false) {
+    (this.screens.get('share')!.querySelector('.share-status') as HTMLElement).textContent = text;
+    if (selectLink) {
+      this.shareLink.focus();
+      this.shareLink.select();
+    }
+  }
+
+  showGhostCode() {
+    this.ghostInput.value = '';
+    this.setGhostCodeError('');
+    this.show('ghostcode');
+    setTimeout(() => this.ghostInput.focus(), 50);
+  }
+
+  setGhostCodeError(text: string) {
+    (this.screens.get('ghostcode')!.querySelector('.ghostcode-error') as HTMLElement).textContent = text;
+  }
+
+  /** One-line message on the title screen (e.g. a ghost link that couldn't be read). */
+  setTitleNotice(text: string) {
+    (this.screens.get('title')!.querySelector('.title-notice') as HTMLElement).textContent = text;
   }
 
   setLoading(levelName: string) {

@@ -275,3 +275,62 @@ kbd { display: inline-block; min-width: 26px; padding: 3px 7px; margin-left: 4px
   .hud-top-left .hud-chip:has(.hud-time) { display: grid; grid-template-columns: auto auto; column-gap: 8px; align-items: baseline; }
   .hud-top-left .hud-chip:has(.hud-time) .hud-label { grid-column: 1 / -1; }
 }
+
+/* ---- Phase 4: ghosts ---- */
+:root { --ghost: #6fe0ff; --ahead: #4ee08a; --behind: #ff6b5e; }
+.hud-split { font-size: 12px; font-weight: 800; letter-spacing: .3px; max-height: 0; opacity: 0; overflow: hidden; transition: opacity .25s, max-height .25s; white-space: nowrap; }
+.hud-split.show { max-height: 20px; opacity: 1; }
+.hud-split.ahead { color: var(--ahead); }
+.hud-split.behind { color: var(--behind); }
+/* Touch: the time chip is one row (time | target); a split takes the target's place so the chip never grows onto the speedo. */
+@media (pointer: coarse), (max-width: 767px) {
+  .hud-top-left .hud-chip:has(.hud-split.show) .t-time { display: none; }
+  .hud-top-left .hud-chip:has(.hud-time) .hud-split { grid-column: 2; grid-row: 2; font-size: 11px; }
+}
+.ghost-tag { position: absolute; left: 0; top: 0; opacity: 0; pointer-events: none; padding: 3px 8px; border-radius: 8px; font-size: 11px; font-weight: 800; letter-spacing: .6px; color: #04212b; background: color-mix(in srgb, var(--ghost) 85%, white); box-shadow: 0 0 12px rgba(111, 224, 255, .55); white-space: nowrap; transition: opacity .2s; will-change: transform; }
+
+.ghost-btn { border-color: color-mix(in srgb, var(--ghost) 55%, transparent); color: var(--ghost); }
+.title-panel .ghost-btn { margin-top: 10px; }
+.title-notice { min-height: 0; margin: 6px 0 0; font-size: 12px; color: var(--behind); }
+.title-notice:empty { display: none; }
+.intro-challenge { margin: 0 0 8px; font-size: 15px; }
+.intro-challenge:empty { display: none; }
+.intro-challenge b { color: var(--ghost); }
+.intro-kicker.challenge { color: var(--ghost); }
+.ghost-pick { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; margin: 6px 0 14px; }
+.ghost-pick .hud-label { margin-right: 2px; }
+.chip { font: inherit; font-size: 12px; font-weight: 800; letter-spacing: .5px; padding: 7px 12px; border-radius: 999px; cursor: pointer;
+  color: var(--text); background: rgba(255,255,255,.06); border: 1px solid var(--line); }
+.chip.on { color: #04212b; background: var(--ghost); border-color: var(--ghost); box-shadow: 0 0 12px rgba(111,224,255,.45); }
+.chip:focus-visible { outline: 2px solid var(--ghost); outline-offset: 2px; }
+.ghost-hint { flex-basis: 100%; font-size: 12px; }
+.finish-ghost { margin: 6px 0 0; min-height: 0; font-weight: 800; font-size: 14px; }
+.finish-ghost:empty { display: none; }
+.finish-ghost.ahead { color: var(--ahead); }
+.finish-ghost.behind { color: var(--behind); }
+.share .field, .ghostcode textarea { display: flex; flex-direction: column; gap: 6px; width: min(440px, 100%); margin: 0 auto 12px; text-align: left; }
+.share input, .ghostcode textarea { font: inherit; font-size: 15px; color: var(--text); background: rgba(0,0,0,.35); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+.share input.mono, .ghostcode textarea { font-size: 12px; }
+.ghostcode textarea { resize: none; box-sizing: border-box; }
+.share input:focus, .ghostcode textarea:focus { outline: 2px solid var(--ghost); outline-offset: 1px; }
+.share-status { min-height: 18px; margin: 0 0 10px; color: var(--ahead); font-weight: 700; font-size: 13px; }
+.share-note { font-size: 12px; margin: 12px auto 0; max-width: 460px; }
+.share-note:empty { display: none; }
+.ghostcode-error { min-height: 18px; margin: 0 0 10px; color: var(--behind); font-size: 13px; font-weight: 700; }
+@media (max-height: 430px) {
+  .ghost-pick { margin: 2px 0 6px; }
+  .share .field { margin-bottom: 6px; }
+  .share h2, .ghostcode h2 { margin: 0 0 4px; }
+  .title-panel .ghost-btn { margin-top: 4px; padding: 6px 14px; }
+}
+
+.intro-btns { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+@media (max-height: 430px) {
+  .intro-btns { flex-direction: row; justify-content: center; }
+  .share-fields { display: flex; gap: 10px; width: min(640px, 100%); margin: 0 auto; }
+  .share-fields .field { flex: 1 1 0; min-width: 0; margin-bottom: 4px; }
+  .share-fields .field:first-child { flex: 0 0 34%; }
+  .share-sub { margin: 0 0 6px; }
+  .share-status { min-height: 0; margin-bottom: 6px; }
+  .share-note { margin-top: 6px; }
+}

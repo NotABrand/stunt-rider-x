@@ -3,8 +3,8 @@
   "configurations": [
     {
       "name": "stunt-rider-x",
-      "runtimeExecutable": "npx",
-      "runtimeArgs": ["vite", "--port", "5173", "--strictPort"],
+      "runtimeExecutable": "node_modules/.bin/vite",
+      "runtimeArgs": ["--port", "5173", "--strictPort"],
       "port": 5173
     },
     {

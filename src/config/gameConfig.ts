@@ -238,6 +238,8 @@ export const AUDIO = {
  */
 export const BIKE_MODEL = {
   url: 'models/bike/naked-bike.glb',
+  /** Give up on the GLB (use the procedural bike) after this many seconds. */
+  loadTimeout: 15,
   /** The file holds two bikes: 'Group001' (recolourable panels) or 'Body_003' (lime). */
   variant: 'Group001',
   bodyMaterial: 'Mat_Body',
@@ -273,4 +275,35 @@ export const PROGRESSION = {
     coast: { targetTime: 29, targetScore: 8000, starsToUnlock: 8 },
   },
   storageKey: 'srx.progress.v1',
+};
+
+/**
+ * Phase 4 ghosts ("beat my ghost"). A ghost is the bike's recorded pose track (not its inputs): it looks the
+ * same on every device even where browsers' maths differ. Visual only; never touches the physics.
+ */
+export const GHOST = {
+  /** Pose samples per second of level time (must divide the 120 Hz physics rate). */
+  sampleRate: 20,
+  /** Codec version written into every ghost; older/newer codes are rejected cleanly. */
+  version: 1,
+  /** Longest run a ghost can hold (s). Longer runs are not recorded as ghosts. */
+  maxSeconds: 240,
+  /** Longest ghost code accepted from a link or paste (characters). */
+  maxCodeLength: 24000,
+  /** URL hash key: …/#g=<code>. */
+  hashKey: 'g',
+  /** localStorage: best-time ghost per level, player name, ghost on/off. */
+  storagePrefix: 'srx.ghost.v1.',
+  nameKey: 'srx.name',
+  enabledKey: 'srx.ghostOn',
+  maxNameLength: 12,
+  defaultName: 'RIDER',
+  /** Look: tint, opacity; fades out this long after the ghost finishes (s). */
+  color: 0x6fe0ff,
+  opacity: 0.36,
+  fadeAfterFinish: 1.2,
+  /** Hidden when closer than this to the player (m) so it doesn't sit on top of you. */
+  hideWithin: 0.6,
+  /** Checkpoint split chip stays up this long (s). */
+  splitSeconds: 2.6,
 };

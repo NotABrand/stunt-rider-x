@@ -1,10 +1,12 @@
 import * as THREE from 'three';
-import { FEEL, FX, RENDER, STUNTS, TRACK } from '../config/gameConfig';
+import { FEEL, FX, GHOST, PHYSICS, RENDER, STUNTS, TRACK } from '../config/gameConfig';
 import { THEMES, type Theme } from '../config/themes';
 import { GapFill } from '../environment/GapFill';
 import { loadPropModels } from '../environment/PropModels';
 import { LEVELS, levelById, type LevelDef, type LevelId } from '../gameplay/Levels';
 import { Progress, targetsFor } from '../gameplay/Progress';
+import { decodeGhost, encodeGhost, GhostError, GhostRecorder, GhostStore, GhostTrack, ghostLink, newFrame, type Ghost, type GhostSource } from '../gameplay/Ghost';
+import { GhostView } from '../motorcycle/GhostView';
 import { AudioManager } from '../audio/AudioManager';
 import { Effects } from '../effects/Particles';
 import { FlowMeter } from '../gameplay/FlowMeter';
@@ -25,7 +27,8 @@ import { RiderRagdoll } from '../motorcycle/RiderRagdoll';
 import { initRapier, PhysicsWorld } from '../physics/PhysicsWorld';
 import { buildTrackColliders } from '../physics/TrackColliders';
 import { GameHUD } from '../ui/GameHUD';
-import { Screens } from '../ui/Screens';
+import { Screens, type GhostChoice, type GhostOption } from '../ui/Screens';
+import { formatTime } from '../ui/GameHUD';
 import { TouchControls } from '../ui/TouchControls';
 import { angleDiff, clamp } from '../utils/math';
 import { GameLoop } from './GameLoop';
@@ -77,6 +80,28 @@ export class Game {
   /** Level chosen on the level select (shown on the intro screen). */
   private selected: LevelId = 'canyon';
 
+  // Ghosts (Phase 4)
+  private readonly ghosts = new GhostStore(Progress.defaultStore());
+  private readonly recorder = new GhostRecorder(1 / PHYSICS.timestep);
+  private ghostView?: GhostView;
+  /** Ghost being raced this run, and its tag ("YOUR BEST", a friend's name). */
+  private ghostTrack: GhostTrack | null = null;
+  private ghostWho = '';
+  /** Ghost clock: level time while riding; keeps running after you finish so you see it come in. */
+  private ghostClock = 0;
+  private readonly ghostFrame = newFrame();
+  private readonly ghostProj = new THREE.Vector3();
+  /** A friend's ghost opened from a link / code (this session). */
+  private friend: Ghost | null = null;
+  /** Decoded best-time ghosts per level. */
+  private readonly bestGhosts = new Map<LevelId, Ghost>();
+  private ghostChoice: GhostChoice = 'best';
+  /** The intro on screen is a friend's challenge (a locked level may be ridden for it). */
+  private challenge = false;
+  /** The run just finished (for CHALLENGE A FRIEND). */
+  private lastRun: Ghost | null = null;
+  private shareSeq = 0;
+
   private readonly renderPose: BikePose = { x: 0, y: 0, angle: 0 };
   private crashTimer = 0;
   private finishTimer = 0;
@@ -99,6 +124,11 @@ export class Game {
       onBack: () => this.back(),
       onLevelSelect: () => this.showLevels(),
       onNext: () => this.nextLevel(),
+      onGhostChoice: (c) => this.setGhostChoice(c),
+      onChallenge: () => this.openShare(),
+      onShare: (name, copyOnly) => void this.share(name, copyOnly),
+      onGhostCode: () => this.screens.showGhostCode(),
+      onGhostCodeSubmit: (text) => void this.openGhostCode(text, 'paste'),
     });
     this.screens.show('loading');
     await nextFrame();
@@ -174,6 +204,8 @@ export class Game {
     this.cleanup.push(() => document.removeEventListener('visibilitychange', onVisibility));
 
     await this.buildLevel(LEVELS[0]);
+    this.ghostView = await GhostView.create();
+    this.scene.scene.add(this.ghostView.root);
 
     // Pre-compile shaders so the first frame of riding doesn't hitch.
     this.syncVisuals(0, 1 / 60);
@@ -185,6 +217,14 @@ export class Game {
     );
     this.loop.start();
     this.screens.show('title');
+
+    // A ghost link (…/#g=CODE) opens straight into that challenge.
+    const onHash = () => {
+      if (location.hash.length > 3) void this.openGhostCode(location.hash, 'link');
+    };
+    window.addEventListener('hashchange', onHash);
+    this.cleanup.push(() => window.removeEventListener('hashchange', onHash));
+    onHash();
   }
 
   // ---------------------------------------------------------------- levels
@@ -238,6 +278,7 @@ export class Game {
   async loadLevel(id: LevelId) {
     const def = levelById(id);
     if (!def) return;
+    await this.ensureBestGhost(def.id);
     if (def.id !== this.levelDef.id) {
       this.state = 'title';
       this.hud.show(false);
@@ -298,12 +339,15 @@ export class Game {
   }
 
   /** Intro card for a level: name, what it teaches, its three star goals. */
-  pickLevel(id: LevelId) {
+  pickLevel(id: LevelId, challenge = false) {
     const def = levelById(id);
-    if (!def || !this.progress.isUnlocked(id)) return;
+    this.challenge = challenge && this.friend?.level === id;
+    if (!def || (!this.progress.isUnlocked(id) && !this.challenge)) return;
     this.selected = id;
     const t = targetsFor(id);
     this.screens.setIntro({ index: def.index, name: def.name, blurb: def.blurb, targetTime: t.targetTime, targetScore: t.targetScore, stars: this.progress.record(id).stars });
+    this.ghostChoice = this.defaultGhostChoice(id);
+    this.refreshIntroGhost();
     this.state = 'title';
     this.hud.show(false);
     this.touch.show(false);
@@ -316,8 +360,10 @@ export class Game {
   }
 
   private back() {
-    if (this.screens.current === 'intro') this.showLevels();
-    else if (this.screens.current === 'levels') this.screens.show('title');
+    const cur = this.screens.current;
+    if (cur === 'intro') this.challenge ? this.screens.show('title') : this.showLevels();
+    else if (cur === 'levels' || cur === 'ghostcode') this.screens.show('title');
+    else if (cur === 'share') this.screens.show('finish');
   }
 
   /** Level select opens on the first unlocked level still missing a star (else the last one). */
@@ -334,6 +380,8 @@ export class Game {
     this.hud.clearTricks();
     this.audio.setPaused(false);
     this.resetBikeAt(this.layout.startX - 6);
+    this.recorder.reset(0, this.ghostSource());
+    this.activateGhost();
     this.state = 'playing';
     this.screens.show(null);
     this.hud.show(true);
@@ -346,6 +394,7 @@ export class Game {
     const cp = this.level.lastCheckpoint;
     if (cp === null) return this.restart();
     this.resetBikeAt(cp + 1);
+    this.recorder.cut(this.level.time, this.ghostSource());
     this.audio.setPaused(false);
     this.state = 'playing';
     this.screens.show(null);
@@ -419,11 +468,15 @@ export class Game {
 
     if (this.state === 'playing') {
       this.level.time += this.physicsDt;
+      this.ghostClock = this.level.time;
       if (this.bike.airborne) this.level.totalAir += this.physicsDt;
+      this.recorder.step(this.level.time, this.ghostSource());
       const hit = this.level.track(this.bike.pose.x);
-      if (hit === 'checkpoint') this.hud.flash('CHECKPOINT');
-      else if (hit === 'finish') this.onFinish();
-    }
+      if (hit === 'checkpoint') {
+        this.hud.flash('CHECKPOINT');
+        this.ghostSplit(this.level.lastCheckpoint!);
+      } else if (hit === 'finish') this.onFinish();
+    } else if (this.state === 'finished') this.ghostClock += this.physicsDt;
   }
 
   private get physicsDt() {
@@ -468,6 +521,7 @@ export class Game {
 
   private onCrash(reason: 'head' | 'fell') {
     this.state = 'crashed';
+    this.recorder.cut(this.level.time, this.ghostSource());
     this.level.crashes++;
     const hadFlow = this.flow.flow > 1;
     this.flow.crash();
@@ -509,6 +563,7 @@ export class Game {
     this.hud.flash('FINISH!', 1.5);
     const id = this.levelDef.id;
     const out = this.progress.finish(id, this.level.time, this.flow.score);
+    this.finishGhost(id);
     const t = targetsFor(id);
     const nextId = this.progress.next(id);
     const nextDef = nextId ? levelById(nextId)! : null;
@@ -567,7 +622,7 @@ export class Game {
     if (i.consume('pause')) {
       if (this.state === 'playing') this.setPaused(true);
       else if (this.state === 'paused') this.setPaused(false);
-      else if (this.state === 'title') this.back();
+      else if (this.state === 'title' || this.screens.current === 'share') this.back();
     }
     if (i.consume('restart') && this.state !== 'title') this.restart();
     if (i.consume('mute')) this.toggleMute();
@@ -626,6 +681,7 @@ export class Game {
     const flipping = this.state === 'playing' && !b.crashed;
     this.camera.update({ x: tx, y: ty, angle: rp.angle, vx: v.x, vy: v.y, airborne: b.airborne, spin: flipping ? b.angularVelocity : 0, nitro: this.flow.boosting }, vdt);
     this.scene.followShadow(rp.x, rp.y);
+    this.syncGhost(a, vdt, rp);
     this.props?.update(vdt);
     this.gapFill?.update(vdt);
 
@@ -654,6 +710,205 @@ export class Game {
       this.hud.updateFlow(f.fraction, f.multiplier, f.score, f.ready, f.boosting, this.state === 'playing' ? this.stunts.live : '');
       this.hud.updateTargets(this.level.time, f.score);
       if (this.touch.isVisible) this.touch.setNitro(f.fraction, f.ready, f.boosting);
+    }
+  }
+
+  // ---------------------------------------------------------------- ghosts
+
+  private ghostSource(): GhostSource {
+    const b = this.bike;
+    return { x: b.pose.x, y: b.pose.y, angle: b.pose.angle, rear: b.wheels[0].length, front: b.wheels[1].length, lean: this.controller.controls.pitch };
+  }
+
+  /** Ghost to race on this level: a friend's (if one came for it), else your best, unless switched off. */
+  private defaultGhostChoice(id: LevelId): GhostChoice {
+    if (this.friend?.level === id) return 'friend';
+    return this.ghosts.enabled ? 'best' : 'off';
+  }
+
+  private setGhostChoice(c: GhostChoice) {
+    this.ghostChoice = c;
+    if (c !== 'friend') this.ghosts.enabled = c === 'best';
+    this.refreshIntroGhost();
+  }
+
+  private refreshIntroGhost() {
+    const id = this.selected;
+    const opts: GhostOption[] = [];
+    const f = this.friend?.level === id ? this.friend : null;
+    if (f) opts.push({ choice: 'friend', label: `${f.name} ${formatTime(f.time)}` });
+    const best = this.ghosts.best(id);
+    opts.push({ choice: 'best', label: best ? `YOUR BEST ${formatTime(best.time)}` : 'YOUR BEST' });
+    opts.push({ choice: 'off', label: 'OFF' });
+    const hint = this.ghostChoice === 'best' && !best ? 'Finish the level once to make your ghost.' : '';
+    this.screens.setIntroGhost(this.challenge && f ? { name: f.name, time: f.time, score: f.score } : null, opts, this.ghostChoice, hint);
+  }
+
+  private async ensureBestGhost(id: LevelId) {
+    if (this.bestGhosts.has(id)) return;
+    const saved = this.ghosts.best(id);
+    if (!saved) return;
+    try {
+      this.bestGhosts.set(id, await decodeGhost(saved.code, LEVELS.map((l) => l.id)));
+    } catch {
+      /* unreadable save (e.g. a future version): race without it */
+    }
+  }
+
+  /** Pick the ghost for a new run (restart keeps the choice; a new best is raced on the next run). */
+  private activateGhost() {
+    const id = this.levelDef.id;
+    let g: Ghost | null = null;
+    if (this.ghostChoice === 'friend' && this.friend?.level === id) {
+      g = this.friend;
+      this.ghostWho = this.friend.name;
+    } else if (this.ghostChoice === 'best') {
+      g = this.bestGhosts.get(id) ?? null;
+      this.ghostWho = 'YOUR BEST';
+    }
+    this.ghostTrack = g ? new GhostTrack(g) : null;
+    this.ghostClock = 0;
+    this.hud.clearSplit();
+    if (!g) {
+      this.ghostView?.hide();
+      this.hud.ghostLabel(null);
+    }
+  }
+
+  private ghostSplit(x: number) {
+    const tr = this.ghostTrack;
+    if (!tr) return;
+    const gt = tr.timeAtX(x);
+    if (gt !== null) this.hud.split(this.level.time - gt, this.ghostWho, GHOST.splitSeconds);
+  }
+
+  /** Finish: split vs the ghost, keep the run (best ghost, shareable). */
+  private finishGhost(id: LevelId) {
+    const name = this.ghosts.name;
+    const run = this.recorder.finish(this.level.time, this.ghostSource(), id, name, this.flow.score);
+    this.lastRun = run;
+    const tr = this.ghostTrack;
+    let text = '';
+    let tone: 'ahead' | 'behind' | '' = '';
+    if (tr) {
+      const raw = this.level.time - tr.ghost.time;
+      const d = Math.abs(raw) < 0.005 ? 0 : raw; // same to the hundredth: a dead heat
+      this.hud.split(d, this.ghostWho, GHOST.splitSeconds);
+      const who = this.ghostChoice === 'friend' ? tr.ghost.name : 'your best';
+      if (d < 0) text = this.ghostChoice === 'friend' ? `You beat ${who} by ${(-d).toFixed(2)} s!` : `${(-d).toFixed(2)} s faster than your best!`;
+      else if (d === 0) text = this.ghostChoice === 'friend' ? `Dead heat with ${who}!` : 'Exactly your best time.';
+      else text = this.ghostChoice === 'friend' ? `${who} wins by ${d.toFixed(2)} s. Send them yours anyway!` : `${d.toFixed(2)} s behind your best.`;
+      tone = d <= 0 ? 'ahead' : 'behind';
+    }
+    this.screens.setFinishGhost(text, tone, !!run);
+    if (!run) return;
+    // Save as the best ghost if it's the fastest run on this level (async: encoding is ~ms).
+    const best = this.ghosts.best(id);
+    if (!best || run.time < best.time) {
+      void encodeGhost(run)
+        .then((code) => {
+          if (this.ghosts.offer(id, run.time, code)) this.bestGhosts.set(id, run);
+        })
+        .catch(() => {});
+    }
+  }
+
+  private syncGhost(alpha: number, dt: number, rp: BikePose) {
+    const tr = this.ghostTrack;
+    const show = tr && this.ghostView && (this.state === 'playing' || this.state === 'crashed' || this.state === 'finished');
+    if (!show) {
+      this.ghostView?.hide();
+      this.hud.ghostLabel(null);
+      return;
+    }
+    const moving = this.state === 'playing' || this.state === 'finished';
+    const t = Math.max(0, this.ghostClock - (moving ? (1 - alpha) * this.physicsDt : 0));
+    const f = tr.sample(t, this.ghostFrame);
+    let a = 1;
+    if (t > tr.duration) a = Math.max(0, 1 - (t - tr.duration) / GHOST.fadeAfterFinish);
+    // Fade out when it overlaps you, so the two bikes don't fight on screen.
+    const d = Math.hypot(f.x - rp.x, f.y - rp.y);
+    a *= clamp((d - GHOST.hideWithin) / 1.2, 0, 1);
+    this.ghostView!.update(f, a, dt);
+    // Name tag above the ghost.
+    const cam = this.camera.camera;
+    cam.updateMatrixWorld(); // camera moved this frame; render() would refresh it only later
+    const p = this.ghostProj.set(f.x, f.y + 1.45, 0).project(cam);
+    if (a > 0.02 && p.z < 1 && Math.abs(p.x) < 1.1 && Math.abs(p.y) < 1.1) {
+      const w = this.container.clientWidth;
+      const h = this.container.clientHeight;
+      this.hud.ghostLabel(this.ghostWho, (p.x * 0.5 + 0.5) * w, (-p.y * 0.5 + 0.5) * h, a);
+    } else this.hud.ghostLabel(null);
+  }
+
+  /** Open a ghost from a link (#g=…) or pasted text, then show that level's challenge intro. */
+  private async openGhostCode(text: string, from: 'link' | 'paste') {
+    try {
+      const g = await decodeGhost(text, LEVELS.map((l) => l.id));
+      this.friend = g;
+      if (from === 'link') history.replaceState(null, '', location.pathname + location.search);
+      this.screens.setTitleNotice('');
+      if (this.state === 'playing') this.setPaused(true);
+      this.pickLevel(g.level as LevelId, true);
+    } catch (e) {
+      const why = e instanceof GhostError ? e.message : 'unreadable';
+      if (from === 'paste') this.screens.setGhostCodeError(`That ghost can't be raced (${why}).`);
+      else {
+        history.replaceState(null, '', location.pathname + location.search);
+        this.screens.setTitleNotice(`That ghost link couldn't be opened (${why}).`);
+        if (this.screens.current !== 'title') this.hud.flash('GHOST LINK UNREADABLE', 2.2);
+      }
+    }
+  }
+
+  private openShare() {
+    const run = this.lastRun;
+    if (!run) return;
+    const local = location.protocol === 'file:' || /^(localhost|127\.0\.0\.1|\[::1\]|.*\.local)$/.test(location.hostname);
+    const nativeShare = typeof navigator.share === 'function' && TouchControls.isTouchDevice();
+    this.screens.setShare({
+      name: this.ghosts.name === GHOST.defaultName ? '' : this.ghosts.name,
+      link: '…',
+      sub: `${this.levelDef.name} · ${formatTime(run.time)} · ${run.score.toLocaleString('en-US')} pts`,
+      note: local
+        ? 'This copy of the game runs on your computer, so the link only opens here. Put the game online to share it with friends; they can also paste the link into RACE A GHOST CODE in their copy.'
+        : '',
+      canNativeShare: nativeShare,
+    });
+    this.screens.show('share');
+    void this.updateShareLink(this.ghosts.name);
+  }
+
+  private async updateShareLink(name: string) {
+    const run = this.lastRun;
+    if (!run) return null;
+    const seq = ++this.shareSeq;
+    const code = await encodeGhost({ ...run, name });
+    const link = ghostLink(location.href, code);
+    if (seq === this.shareSeq) this.screens.setShareLink(link);
+    return link;
+  }
+
+  private async share(rawName: string, copyOnly: boolean) {
+    if (rawName.trim()) this.ghosts.name = rawName;
+    const name = this.ghosts.name;
+    const link = await this.updateShareLink(name);
+    if (!link || !this.lastRun) return;
+    const text = `Beat my ${formatTime(this.lastRun.time)} on ${this.levelDef.name} in STUNT RIDER X!`;
+    if (!copyOnly && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({ title: 'STUNT RIDER X', text, url: link });
+        this.screens.setShareStatus('Sent!');
+        return;
+      } catch (e) {
+        if ((e as Error).name === 'AbortError') return;
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(link);
+      this.screens.setShareStatus('Link copied! Paste it to a friend.');
+    } catch {
+      this.screens.setShareStatus('Copy the link above (it is selected).', true);
     }
   }
 
@@ -747,7 +1002,7 @@ export class Game {
   }
 
   debugInfo() {
-    return { flow: this.flow.flow, multiplier: this.flow.multiplier, score: this.flow.score, boosting: this.flow.boosting, tricks: this.stunts.tricksLanded, fx: this.fx.dust.live + this.fx.glow.live, state: this.state, x: this.bike.pose.x, y: this.bike.pose.y, angle: this.bike.pose.angle, speed: this.bike.speed, airborne: this.bike.airborne, crashed: this.bike.crashed, info: this.scene.renderer.info.render };
+    return { flow: this.flow.flow, multiplier: this.flow.multiplier, score: this.flow.score, boosting: this.flow.boosting, tricks: this.stunts.tricksLanded, fx: this.fx.dust.live + this.fx.glow.live, state: this.state, x: this.bike.pose.x, y: this.bike.pose.y, angle: this.bike.pose.angle, speed: this.bike.speed, airborne: this.bike.airborne, crashed: this.bike.crashed, info: this.scene.renderer.info.render, ghost: this.ghostTrack ? { who: this.ghostWho, x: this.ghostFrame.x, t: this.ghostClock, visible: !!this.ghostView?.root.visible } : null };
   }
 
   stopLoop() {
@@ -762,6 +1017,7 @@ export class Game {
     this.fx.dispose();
     this.bikeView.dispose();
     this.rider.dispose();
+    this.ghostView?.dispose();
     this.disposeLevel();
     this.physics.dispose();
     this.scene.dispose();

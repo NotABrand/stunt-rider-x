@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { BIKE } from '../config/gameConfig';
 import { lerp } from '../utils/math';
-import type { BikePose, MotorcyclePhysics } from './MotorcyclePhysics';
+import type { BikePose } from './MotorcyclePhysics';
+import type { BikeVisualState } from './ModelBike';
 import { disposeHierarchy, makeCanvasTexture, placeBetween, roundedBox, tube, unitCylinder } from './parts';
 
 /**
@@ -276,7 +277,7 @@ export class Motorcycle {
   /**
    * Sync with the simulation. `pose` is already interpolated for smooth rendering.
    */
-  update(physics: MotorcyclePhysics, pose: BikePose, dt: number) {
+  update(physics: BikeVisualState, pose: BikePose, dt: number) {
     this.root.position.set(pose.x, pose.y, 0);
     this.root.rotation.set(0, 0, pose.angle);
 
